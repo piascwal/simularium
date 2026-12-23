@@ -102,9 +102,14 @@ Le monolithe d'origine est découpé en trois couches :
   C'est cette propriété qui permet à Capacitor de réutiliser le même code
   sans changement.
 - **`src/render/`** — dessin sur le `<canvas>`, lecture seule vis-à-vis de
-  l'état.
+  l'état. Chaque scénario a sa scène : palette (`themes.ts`), décor
+  (`backdrop.ts`) et silhouettes (`sprites.ts`). Les formes de Heider-Simmel
+  restent volontairement nues, sans yeux ni membres : c'est à l'observateur
+  de leur prêter une intention.
 - **`src/ui/`** — logique d'interface (sliders, inspecteur, statistiques,
-  boucle d'animation).
+  boucle d'animation), accueil animé (`home.ts`) et sous-titres
+  (`narration.ts`) qui opposent en direct ce qu'on croit voir et la règle qui
+  le produit.
 - **`src/main.ts`** — bootstrap et câblage DOM (événements, sélection
   d'éléments) ; ce qui reste du monofichier d'origine, réduit à la colle
   entre les trois couches ci-dessus.

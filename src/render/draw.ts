@@ -1,18 +1,20 @@
 import { CELL, PCELL } from '../core/constants';
-import { grid, gage, gcols, grows, gidx } from '../core/grid/conway';
-import { pherReturn, pherSearch, pcols, prows, pidx } from '../core/grid/pheromone';
-import { getMidden as getMiddenCore } from '../core/agent';
+import { gage, gcols, grows } from '../core/grid/conway';
+import { pherReturn, pherSearch, pcols, prows } from '../core/grid/pheromone';
+import { getMidden } from '../core/agent';
 import type { Agent, FoodSource, Exit, Alarm, Corpse, Door } from '../core/agent';
 import type { AgentTypeDef, Obstacle, Point, ScenarioId } from '../core/types';
+import { THEMES } from './themes';
+import type { SceneTheme } from './themes';
+import { getBackdrop } from './backdrop';
+import { drawFigure, drawFigureShadow, hashId } from './sprites';
 
-// drawShape() / render() déplacées depuis le monolithe (tranche 10 du plan de
-// migration), structure interne intouchée. Toutes deux sont en LECTURE SEULE
-// vis-à-vis de l'état (contrairement à updateAgents en tranche 9) — pas de
-// réassignation, donc pas de réécriture nécessaire en sortie, juste un objet
-// de paramètres en entrée.
+// Lecture seule vis-à-vis de l'état de simulation : tout ce qui est mémorisé ici (sillages,
+// fondu de la grille de Conway) ne sert qu'à l'image et ne revient jamais vers le moteur.
 export interface RenderState {
   W: number;
   H: number;
+  DPR: number;
   zoneScale: number;
   worldW: number;
   worldH: number;
@@ -33,259 +35,299 @@ export interface RenderState {
   selectedAgentId: string | null;
 }
 
-export function drawShape(ctx: CanvasRenderingContext2D, agent: Agent, TYPES: Record<string, AgentTypeDef>, t: number): void {
-    let c = TYPES[agent.type].color;
-    if(agent.isPanicking) c = '#ff3366';
+type Ctx = CanvasRenderingContext2D;
 
-    ctx.save();
-    ctx.translate(agent.x, agent.y);
+// ---------- Champs scalaires (Conway, phéromones) ----------
+// Une case = un pixel d'une petite image, agrandie avec lissage : des nappes continues au lieu
+// d'un damier, et un seul drawImage au lieu de milliers de fillRect.
+class FieldLayer {
+  private canvas = document.createElement('canvas');
+  private ctx = this.canvas.getContext('2d')!;
+  private img: ImageData | null = null;
 
-    // Anneau d'alerte pulsant : signale clairement l'activation du Looming sans dessiner
-    // une forme qui pourrait se lire comme un agent supplémentaire.
-    if(agent.isPanicking){
-      const cycle = ((t*2.4 + agent.wander*0.002) % 1);
-      const ringR = 9 + cycle*13;
-      const ringAlpha = (1-cycle) * 0.9;
-      ctx.save();
-      ctx.beginPath();
-      ctx.arc(0, 0, ringR, 0, Math.PI*2);
-      ctx.strokeStyle = `rgba(255,51,102,${ringAlpha})`;
-      ctx.lineWidth = 2.5;
-      ctx.stroke();
+  begin(cols: number, rows: number): Uint8ClampedArray {
+    if (!this.img || this.canvas.width !== cols || this.canvas.height !== rows) {
+      this.canvas.width = cols; this.canvas.height = rows;
+      this.img = this.ctx.createImageData(cols, rows);
+    }
+    return this.img.data;
+  }
+  paint(target: Ctx, cell: number): void {
+    this.ctx.putImageData(this.img!, 0, 0);
+    target.imageSmoothingEnabled = true;
+    target.imageSmoothingQuality = 'high';
+    target.drawImage(this.canvas, 0, 0, this.canvas.width * cell, this.canvas.height * cell);
+  }
+}
+const lifeLayer = new FieldLayer();
+const pherLayer = new FieldLayer();
+let lifeShown = new Float32Array(0);
+
+function drawLife(ctx: Ctx, th: SceneTheme): void {
+  if (!gage) return;
+  if (lifeShown.length !== gage.length) lifeShown = new Float32Array(gage.length);
+  const px = lifeLayer.begin(gcols, grows);
+  for (let i = 0; i < gage.length; i++) {
+    lifeShown[i] += (gage[i] - lifeShown[i]) * 0.06; // fondu : la grille change par à-coups
+    px[i * 4] = th.life[0]; px[i * 4 + 1] = th.life[1]; px[i * 4 + 2] = th.life[2];
+    px[i * 4 + 3] = lifeShown[i] * th.lifeAlpha * 255;
+  }
+  lifeLayer.paint(ctx, CELL);
+}
+
+function drawPheromones(ctx: Ctx, showSearch: boolean, showReturn: boolean): void {
+  if (!pherReturn || !pherSearch || (!showSearch && !showReturn)) return;
+  const px = pherLayer.begin(pcols, prows);
+  for (let i = 0; i < pherReturn.length; i++) {
+    const s = showSearch ? Math.min(0.5, pherSearch[i] * 0.62) : 0;
+    const r = showReturn ? Math.min(0.8, pherReturn[i] * 1.1) : 0;
+    const a = r + s * (1 - r);
+    const k = a > 0 ? r / a : 0; // la piste de retour passe devant celle de recherche
+    px[i * 4] = 214 + (22 - 214) * k; px[i * 4 + 1] = 84 + (122 - 84) * k; px[i * 4 + 2] = 18 + (72 - 18) * k;
+    px[i * 4 + 3] = a * 255;
+  }
+  pherLayer.paint(ctx, PCELL);
+}
+
+// ---------- Sillages ----------
+const wakes = new Map<string, Point[]>();
+let wakeT = 0;
+const WAKE_LEN = 26;
+
+function drawWakes(ctx: Ctx, agents: Agent[], t: number, color: string): void {
+  if (t < wakeT || t - wakeT > 0.05) {
+    wakeT = t;
+    const alive = new Set<string>();
+    for (const a of agents) {
+      alive.add(a.id);
+      let w = wakes.get(a.id);
+      if (!w) wakes.set(a.id, w = []);
+      const last = w[w.length - 1];
+      // Saut brutal = traversée d'un bord torique : on coupe le sillage plutôt que de barrer l'écran.
+      if (last && Math.hypot(last.x - a.x, last.y - a.y) > 60) w.length = 0;
+      w.push({ x: a.x, y: a.y });
+      if (w.length > WAKE_LEN) w.shift();
+    }
+    for (const id of wakes.keys()) if (!alive.has(id)) wakes.delete(id);
+  }
+  ctx.save();
+  ctx.strokeStyle = color; ctx.lineCap = 'round';
+  for (const a of agents) {
+    const w = wakes.get(a.id);
+    if (!w) continue;
+    for (let i = 1; i < w.length; i += 2) {
+      const k = i / w.length;
+      ctx.globalAlpha = k * k; ctx.lineWidth = 0.6 + k * 1.8;
+      ctx.beginPath(); ctx.moveTo(w[i - 1].x, w[i - 1].y); ctx.lineTo(w[i].x, w[i].y); ctx.stroke();
+    }
+  }
+  ctx.restore();
+}
+
+// ---------- Éléments posés ----------
+function tracePoints(ctx: Ctx, points: Point[]): void {
+  ctx.beginPath();
+  ctx.moveTo(points[0].x, points[0].y);
+  // Un point seul se dessine comme un segment nul : le bout rond en fait un disque.
+  if (points.length === 1) ctx.lineTo(points[0].x + 0.01, points[0].y);
+  for (let i = 1; i < points.length; i++) ctx.lineTo(points[i].x, points[i].y);
+}
+
+function drawSlab(ctx: Ctx, points: Point[], thickness: number, side: string, top: string, shadow: string): void {
+  ctx.save();
+  ctx.lineCap = 'round'; ctx.lineJoin = 'round';
+  tracePoints(ctx, points);
+  ctx.translate(5, 7); ctx.strokeStyle = shadow; ctx.lineWidth = thickness * 2; ctx.stroke(); ctx.translate(-5, -7);
+  ctx.strokeStyle = side; ctx.lineWidth = thickness * 2; ctx.stroke();
+  ctx.translate(-0.8, -1.6); ctx.strokeStyle = top; ctx.lineWidth = Math.max(2, thickness * 2 - 5); ctx.stroke();
+  ctx.restore();
+}
+
+function disc(ctx: Ctx, x: number, y: number, r: number, fill: string): void {
+  ctx.fillStyle = fill; ctx.beginPath(); ctx.arc(x, y, r, 0, Math.PI * 2); ctx.fill();
+}
+
+function glow(ctx: Ctx, x: number, y: number, r: number, from: string, to: string): void {
+  const g = ctx.createRadialGradient(x, y, 0, x, y, r);
+  g.addColorStop(0, from); g.addColorStop(1, to);
+  ctx.fillStyle = g; ctx.beginPath(); ctx.arc(x, y, r, 0, Math.PI * 2); ctx.fill();
+}
+
+// Nid : cratère de terre remuée autour de la reine.
+export function drawNest(ctx: Ctx, x: number, y: number): void {
+  glow(ctx, x, y, 58, 'rgba(110,56,18,.75)', 'rgba(110,56,18,0)');
+  for (let i = 0; i < 34; i++) {
+    const a = i * 2.39996, r = 27 + (i * 7 % 13);
+    disc(ctx, x + Math.cos(a) * r, y + Math.sin(a) * r, 2 + (i % 3) * 0.9, i % 2 ? '#a9672c' : '#c98742');
+  }
+  disc(ctx, x, y, 25, '#7d4519'); disc(ctx, x + 1.5, y + 2.5, 21, '#a06230');
+}
+
+// Nourriture : une grappe dont chaque grain vaut une part fixe du stock, donc le reste se lit
+// directement. Les grains disparaissent de l'extérieur vers le centre.
+const FOOD_BEADS = 30;
+export function drawFood(ctx: Ctx, x: number, y: number, r: number, ratio: number, shadow: string): void {
+  const n = Math.ceil(FOOD_BEADS * Math.max(0, Math.min(1, ratio)));
+  const spread = r / Math.sqrt(FOOD_BEADS);
+  ctx.save();
+  ctx.strokeStyle = 'rgba(122,24,40,.35)'; ctx.lineWidth = 1;
+  ctx.beginPath(); ctx.arc(x, y, r, 0, Math.PI * 2); ctx.stroke();
+  const at = (i: number): [number, number] => [x + Math.cos(i * 2.39996) * Math.sqrt(i + 0.4) * spread * 0.92, y + Math.sin(i * 2.39996) * Math.sqrt(i + 0.4) * spread * 0.92];
+  for (let i = 0; i < n; i++) { const [bx, by] = at(i); disc(ctx, bx + 3, by + 4.5, spread * 0.86, shadow); }
+  for (let i = n - 1; i >= 0; i--) {
+    const [bx, by] = at(i);
+    disc(ctx, bx, by, spread * 0.88, '#9d1536'); disc(ctx, bx - 0.5, by - 0.7, spread * 0.7, '#d8304f');
+    disc(ctx, bx - 1.5, by - 1.8, spread * 0.2, 'rgba(255,232,226,.85)');
+  }
+  ctx.restore();
+}
+
+export function drawExit(ctx: Ctx, x: number, y: number, r: number): void {
+  glow(ctx, x, y, r * 9, 'rgba(120,255,190,.34)', 'rgba(120,255,190,0)');
+  disc(ctx, x, y, r, '#0f8a56'); disc(ctx, x, y, r - 3, '#d9ffe9');
+  // Pictogramme : une porte ouverte.
+  ctx.fillStyle = '#0f8a56';
+  ctx.fillRect(x - r * 0.36, y - r * 0.5, r * 0.72, r);
+  ctx.fillStyle = '#d9ffe9';
+  ctx.beginPath(); ctx.moveTo(x - r * 0.24, y - r * 0.38); ctx.lineTo(x + r * 0.12, y - r * 0.24);
+  ctx.lineTo(x + r * 0.12, y + r * 0.5); ctx.lineTo(x - r * 0.24, y + r * 0.38); ctx.closePath(); ctx.fill();
+}
+
+function drawAlarm(ctx: Ctx, x: number, y: number, t: number, color: string): void {
+  ctx.save();
+  ctx.strokeStyle = color; ctx.lineWidth = 2;
+  for (let i = 0; i < 3; i++) {
+    const k = (t * 0.8 + i / 3) % 1;
+    ctx.globalAlpha = (1 - k) * 0.8;
+    ctx.beginPath(); ctx.arc(x, y, 10 + k * 46, 0, Math.PI * 2); ctx.stroke();
+  }
+  ctx.globalAlpha = 1;
+  disc(ctx, x, y, 10, color); disc(ctx, x, y, 6.5, '#fff'); disc(ctx, x, y, 3.4, color);
+  ctx.restore();
+}
+
+function drawAgent(ctx: Ctx, a: Agent, state: RenderState, th: SceneTheme): void {
+  const { TYPES, scenario, t } = state;
+  const def = TYPES[a.type];
+  ctx.save();
+  ctx.translate(a.x, a.y);
+
+  // Anneaux d'état : jamais une forme pleine, qui se lirait comme un agent de plus.
+  if (a.isPanicking) {
+    const cycle = (t * 2.4 + a.wander * 0.002) % 1;
+    ctx.globalAlpha = 1 - cycle; ctx.strokeStyle = th.panic; ctx.lineWidth = 2;
+    ctx.beginPath(); ctx.arc(0, 0, 11 + cycle * 14, 0, Math.PI * 2); ctx.stroke();
+    ctx.globalAlpha = 1;
+  }
+  if (a._followingTrail) {
+    ctx.strokeStyle = '#0b5fa5'; ctx.lineWidth = 1.6;
+    ctx.beginPath(); ctx.arc(0, 0, 13, 0, Math.PI * 2); ctx.stroke();
+  }
+  ctx.rotate(a.angle);
+  // Sursaut d'attaque : traits de vitesse derrière le prédateur, à courte distance de sa proie.
+  if (a.type === 'predateur' && a._preyDist !== undefined && a._preyDist < 45) {
+    ctx.strokeStyle = 'rgba(255,255,255,.75)'; ctx.lineWidth = 1.6; ctx.lineCap = 'round';
+    ctx.beginPath();
+    for (const y of [-8, 0, 8]) { ctx.moveTo(-27, y); ctx.lineTo(-37 - Math.sin(t * 22 + y) * 5, y); }
+    ctx.stroke();
+  }
+  const seed = hashId(a.id);
+  const speed = a._lastSpeed ?? 0;
+  drawFigure(ctx, scenario, a.type, def, {
+    phase: t * (scenario === 'ants' ? 16 : 9) + (seed % 63) / 10,
+    stride: a.type === 'reine' ? 0 : Math.min(1, speed / 30),
+    seed, panic: a.isPanicking,
+    carrying: a._carryingFood ? 'food' : a._carryingCorpse ? 'corpse' : null,
+  }, th.panic);
+  ctx.restore();
+}
+
+function drawSelection(ctx: Ctx, state: RenderState, th: SceneTheme): void {
+  const { selectedTrail, selectedAgentId, agents, TYPES } = state;
+  const sel = agents.find((a) => a.id === selectedAgentId);
+  if (!sel) return;
+  ctx.save();
+  ctx.lineCap = 'round'; ctx.lineJoin = 'round';
+  if (selectedTrail.length > 1) {
+    ctx.beginPath(); ctx.moveTo(selectedTrail[0].x, selectedTrail[0].y);
+    for (let i = 1; i < selectedTrail.length; i++) ctx.lineTo(selectedTrail[i].x, selectedTrail[i].y);
+    ctx.globalAlpha = 0.6; ctx.strokeStyle = th.select; ctx.lineWidth = 1.5; ctx.setLineDash([2, 5]); ctx.stroke();
+    ctx.setLineDash([]); ctx.globalAlpha = 1;
+  }
+  const r = TYPES[sel.type].radius + 13;
+  ctx.strokeStyle = th.select; ctx.lineWidth = 1.8;
+  ctx.beginPath(); ctx.arc(sel.x, sel.y, r, 0, Math.PI * 2); ctx.stroke();
+  const arrow = (angle: number, len: number, color: string) => {
+    const c = Math.cos(angle), s = Math.sin(angle);
+    const ex = sel.x + c * (r + len), ey = sel.y + s * (r + len);
+    ctx.strokeStyle = color; ctx.lineWidth = 2.4;
+    ctx.beginPath(); ctx.moveTo(sel.x + c * r, sel.y + s * r); ctx.lineTo(ex, ey);
+    ctx.moveTo(ex - Math.cos(angle - 0.5) * 6, ey - Math.sin(angle - 0.5) * 6); ctx.lineTo(ex, ey);
+    ctx.lineTo(ex - Math.cos(angle + 0.5) * 6, ey - Math.sin(angle + 0.5) * 6); ctx.stroke();
+  };
+  if (sel._lastHasDesire && (sel._lastDesiredX || sel._lastDesiredY)) {
+    arrow(Math.atan2(sel._lastDesiredY ?? 0, sel._lastDesiredX ?? 0), 15, th.desire);
+  }
+  arrow(sel.angle, 20, th.select);
+  ctx.restore();
+}
+
+export function render(ctx: Ctx, state: RenderState): void {
+  const { W, H, DPR, zoneScale, worldW, worldH, t, scenario, TYPES, agents, corpses, refuge } = state;
+  if (W <= 0 || H <= 0) return;
+  const th = THEMES[scenario];
+
+  ctx.drawImage(getBackdrop(scenario, W, H, DPR, CELL / zoneScale), 0, 0, W, H);
+  ctx.save();
+  ctx.scale(1 / zoneScale, 1 / zoneScale);
+  drawLife(ctx, th);
+
+  if (scenario === 'ants') {
+    drawPheromones(ctx, state.showPherSearch, state.showPherReturn);
+    for (const a of agents) if (a.type === 'reine') drawNest(ctx, a.x, a.y);
+    for (const f of state.food) drawFood(ctx, f.x, f.y, f.r, f.qty / f.maxQty, th.shadow);
+    if (corpses.length > 0) {
+      const m = getMidden(worldW, worldH);
+      glow(ctx, m.x, m.y, 26, 'rgba(84,62,40,.6)', 'rgba(84,62,40,0)');
+      ctx.save(); ctx.strokeStyle = 'rgba(84,62,40,.8)'; ctx.setLineDash([3, 4]); ctx.lineWidth = 1.5;
+      ctx.beginPath(); ctx.arc(m.x, m.y, 18, 0, Math.PI * 2); ctx.stroke();
+      ctx.lineWidth = 2.4; ctx.strokeStyle = '#6b5f4a'; ctx.setLineDash([]); ctx.lineCap = 'round';
+      for (const c of corpses) {
+        ctx.globalAlpha = Math.max(0.25, 1 - c.age / 20);
+        ctx.beginPath(); ctx.moveTo(c.x - 5, c.y - 5); ctx.lineTo(c.x + 5, c.y + 5);
+        ctx.moveTo(c.x + 5, c.y - 5); ctx.lineTo(c.x - 5, c.y + 5); ctx.stroke();
+      }
       ctx.restore();
     }
-
-    // Anneau fixe et discret : cette fourmi a détecté et suit la piste de retour d'une autre.
-    if(agent._followingTrail){
-      ctx.save();
-      ctx.beginPath();
-      ctx.arc(0, 0, TYPES[agent.type].radius+4, 0, Math.PI*2);
-      ctx.strokeStyle = 'rgba(95,196,232,0.85)';
-      ctx.lineWidth = 1.5;
-      ctx.stroke();
-      ctx.restore();
-    }
-
-    // Traînées de vitesse courtes : signalent le sursaut d'attaque (fast-start) sans dessiner de
-    // forme pleine derrière l'agent — même principe que l'anneau Looming, jamais une silhouette
-    // qui pourrait se lire comme un second agent.
-    if(agent.type==='predateur' && agent._preyDist!==undefined && agent._preyDist < 45){
-      const back = agent.angle + Math.PI;
-      const pulse = 0.6 + Math.sin(t*22)*0.4;
-      ctx.save();
-      ctx.strokeStyle = `rgba(255,140,90,${0.55*pulse})`;
-      ctx.lineWidth = 1.5;
-      [-6, 0, 6].forEach(off=>{
-        const a2 = back + off*0.06;
-        const len = 9 + pulse*7;
-        ctx.beginPath();
-        ctx.moveTo(Math.cos(a2)*7, Math.sin(a2)*7);
-        ctx.lineTo(Math.cos(a2)*(7+len), Math.sin(a2)*(7+len));
-        ctx.stroke();
-      });
-      ctx.restore();
-    }
-
-    ctx.rotate(agent.angle);
-    ctx.fillStyle = c;
-    ctx.shadowColor = c;
-    ctx.shadowBlur = agent.isPanicking ? 16 : 10;
-
-    ctx.fillStyle = c;
-    switch(TYPES[agent.type].shape){
-      case 'triangleBig':
-        ctx.beginPath();
-        ctx.moveTo(11,0); ctx.lineTo(-7,6.5); ctx.lineTo(-7,-6.5);
-        ctx.closePath(); ctx.fill();
-        break;
-      case 'triangleSmall':
-        ctx.beginPath();
-        ctx.moveTo(7,0); ctx.lineTo(-4.5,4); ctx.lineTo(-4.5,-4);
-        ctx.closePath(); ctx.fill();
-        break;
-      case 'circle':
-        ctx.beginPath(); ctx.arc(0,0,6,0,Math.PI*2); ctx.fill();
-        break;
-      case 'square':
-        ctx.fillRect(-5,-5,10,10);
-        break;
-    }
-    ctx.restore();
   }
 
-export function render(ctx: CanvasRenderingContext2D, state: RenderState): void {
-  const {
-    W, H, zoneScale, worldW, worldH, t, scenario, TYPES, agents,
-    obstacles, doors, food, exits, alarms, corpses, refuge,
-    showPherSearch, showPherReturn, selectedTrail, selectedAgentId,
-  } = state;
-
-  function getMidden(): Point {
-    return getMiddenCore(worldW, worldH);
+  if (refuge) {
+    // Refuge : une poursuite de théâtre, un rond de lumière où l'on est à l'abri.
+    glow(ctx, refuge.x, refuge.y, refuge.r * 1.5, 'rgba(255,255,255,.95)', 'rgba(255,255,255,0)');
+    disc(ctx, refuge.x, refuge.y, refuge.r, 'rgba(255,255,255,.75)');
+    ctx.strokeStyle = '#17181a'; ctx.lineWidth = 2;
+    ctx.beginPath(); ctx.arc(refuge.x, refuge.y, refuge.r, 0, Math.PI * 2); ctx.stroke();
   }
+  if (scenario === 'foule') for (const ex of state.exits) drawExit(ctx, ex.x, ex.y, ex.r);
 
-    ctx.clearRect(0,0,W,H);
-    ctx.save();
-    ctx.scale(1/zoneScale, 1/zoneScale);
-    
-    if(grid){
-      for(let y=0;y<grows;y++){
-        for(let x=0;x<gcols;x++){
-          const a = gage![gidx(x,y)];
-          if(a>0){
-            ctx.fillStyle = `rgba(90,120,110,${0.05+a*0.16})`;
-            ctx.fillRect(x*CELL+1, y*CELL+1, CELL-2, CELL-2);
-          }
-        }
-      }
-    }
+  if (th.wake) drawWakes(ctx, agents, t, th.wake);
 
-    if(scenario==='ants' && pherReturn){
-      for(let y=0;y<prows;y++){
-        for(let x=0;x<pcols;x++){
-          if(showPherSearch){
-            const vs = pherSearch![pidx(x,y)];
-            if(vs>0.01){
-              ctx.fillStyle = `rgba(232,150,60,${Math.min(0.4,vs*0.45)})`;
-              ctx.fillRect(x*PCELL, y*PCELL, PCELL, PCELL);
-            }
-          }
-          if(showPherReturn){
-            const vr = pherReturn[pidx(x,y)];
-            if(vr>0.01){
-              ctx.fillStyle = `rgba(120,196,110,${Math.min(0.55,vr*0.6)})`;
-              ctx.fillRect(x*PCELL, y*PCELL, PCELL, PCELL);
-            }
-          }
-        }
-      }
-      for(const f of food){
-        ctx.save();
-        ctx.beginPath(); ctx.arc(f.x, f.y, f.r, 0, Math.PI*2);
-        ctx.fillStyle = `rgba(232,184,75,${0.12+0.5*Math.min(1,f.qty/f.maxQty)})`;
-        ctx.fill();
-        ctx.strokeStyle = '#e8b84b'; ctx.lineWidth = 1.5; ctx.stroke();
-        ctx.restore();
-      }
-      if(corpses.length>0){
-        const midden = getMidden();
-        ctx.save();
-        ctx.strokeStyle = 'rgba(122,116,96,0.5)'; ctx.setLineDash([3,3]); ctx.lineWidth = 1.5;
-        ctx.beginPath(); ctx.arc(midden.x, midden.y, 16, 0, Math.PI*2); ctx.stroke();
-        ctx.restore();
-        for(const c of corpses){
-          ctx.save();
-          ctx.globalAlpha = Math.max(0.25, 1 - c.age/20);
-          ctx.strokeStyle = '#7a7460'; ctx.lineWidth = 2;
-          ctx.beginPath(); ctx.moveTo(c.x-4,c.y-4); ctx.lineTo(c.x+4,c.y+4);
-          ctx.moveTo(c.x+4,c.y-4); ctx.lineTo(c.x-4,c.y+4); ctx.stroke();
-          ctx.restore();
-        }
-      }
-    }
-
-    for(const o of obstacles){
-      ctx.save();
-      ctx.lineCap = 'round'; ctx.lineJoin = 'round';
-      if(o.points.length===1){
-        const p = o.points[0];
-        ctx.beginPath(); ctx.arc(p.x, p.y, o.thickness, 0, Math.PI*2);
-        ctx.fillStyle = '#23272b'; ctx.fill();
-        ctx.strokeStyle = '#585f66'; ctx.lineWidth = 2; ctx.stroke();
-      } else {
-        ctx.beginPath();
-        ctx.moveTo(o.points[0].x, o.points[0].y);
-        for(let i=1;i<o.points.length;i++) ctx.lineTo(o.points[i].x, o.points[i].y);
-        ctx.strokeStyle = '#23272b'; ctx.lineWidth = o.thickness*2; ctx.stroke();
-        ctx.strokeStyle = '#585f66'; ctx.lineWidth = 2; ctx.stroke();
-      }
-      ctx.restore();
-    }
-
-    for(const d of doors){
-      ctx.save();
-      ctx.lineCap = 'round'; ctx.lineJoin = 'round';
-      ctx.beginPath();
-      ctx.moveTo(d.points[0].x, d.points[0].y);
-      for(let i=1;i<d.points.length;i++) ctx.lineTo(d.points[i].x, d.points[i].y);
-      if(d.open){
-        // Ouverte : contour fin en tirets (même langage visuel que le refuge) — se lit comme
-        // "actuellement franchissable", pas comme un mur.
-        ctx.strokeStyle = 'rgba(224,168,79,0.85)'; ctx.lineWidth = 2; ctx.setLineDash([5,4]);
-        ctx.stroke();
-      } else {
-        // Fermée : même traitement qu'un mur (fond sombre + liseré clair), teinté ambre pour
-        // rester identifiable comme une porte plutôt qu'un obstacle ordinaire.
-        ctx.strokeStyle = '#3a2f1f'; ctx.lineWidth = d.thickness*2; ctx.stroke();
-        ctx.strokeStyle = '#e0a84f'; ctx.lineWidth = 2; ctx.stroke();
-      }
-      ctx.restore();
-    }
-
-    if(refuge){
-      ctx.save(); ctx.strokeStyle = 'rgba(89,196,140,0.9)'; ctx.lineWidth = 2; ctx.setLineDash([6,5]);
-      ctx.beginPath(); ctx.arc(refuge.x, refuge.y, refuge.r, 0, Math.PI*2); ctx.stroke();
-      ctx.fillStyle = 'rgba(89,196,140,0.06)'; ctx.fill(); ctx.restore();
-    }
-
-    if(scenario==='foule'){
-      for(const ex of exits){
-        ctx.save(); ctx.strokeStyle = 'rgba(89,196,140,0.9)'; ctx.lineWidth = 2; ctx.setLineDash([6,5]);
-        ctx.beginPath(); ctx.arc(ex.x, ex.y, ex.r, 0, Math.PI*2); ctx.stroke();
-        ctx.fillStyle = 'rgba(89,196,140,0.1)'; ctx.fill(); ctx.restore();
-      }
-      for(const al of alarms){
-        const pulse = 6 + Math.sin(t*5)*3;
-        ctx.save(); ctx.strokeStyle = 'rgba(255,51,102,0.9)'; ctx.lineWidth = 2;
-        ctx.beginPath(); ctx.arc(al.x, al.y, 10+pulse, 0, Math.PI*2); ctx.stroke();
-        ctx.fillStyle = 'rgba(255,51,102,0.85)';
-        ctx.beginPath(); ctx.arc(al.x, al.y, 5, 0, Math.PI*2); ctx.fill();
-        ctx.restore();
-      }
-    }
-
-    // --- Traînée persistante de l'agent sélectionné ---
-    if(selectedTrail.length>1){
-      ctx.save();
-      ctx.beginPath();
-      ctx.moveTo(selectedTrail[0].x, selectedTrail[0].y);
-      for(let i=1;i<selectedTrail.length;i++) ctx.lineTo(selectedTrail[i].x, selectedTrail[i].y);
-      ctx.strokeStyle = 'rgba(255,214,90,0.55)';
-      ctx.lineWidth = 1.5;
-      ctx.stroke();
-      ctx.restore();
-    }
-
-    for(const a of agents) drawShape(ctx, a, TYPES, t);
-
-    // --- Vecteurs de l'agent sélectionné : vitesse réelle (jaune) vs direction désirée (cyan) ---
-    const selAgent = agents.find(a=>a.id===selectedAgentId);
-    if(selAgent){
-      ctx.save();
-      ctx.beginPath(); ctx.arc(selAgent.x, selAgent.y, TYPES[selAgent.type].radius+7, 0, Math.PI*2);
-      ctx.strokeStyle = 'rgba(255,214,90,0.9)'; ctx.lineWidth = 1.5; ctx.stroke();
-
-      const drawArrow = (x: number, y: number, angle: number, len: number, color: string)=>{
-        const ex = x+Math.cos(angle)*len, ey = y+Math.sin(angle)*len;
-        ctx.beginPath(); ctx.moveTo(x,y); ctx.lineTo(ex,ey);
-        ctx.strokeStyle = color; ctx.lineWidth = 2; ctx.stroke();
-        const ah = 6;
-        ctx.beginPath();
-        ctx.moveTo(ex,ey);
-        ctx.lineTo(ex-Math.cos(angle-0.4)*ah, ey-Math.sin(angle-0.4)*ah);
-        ctx.moveTo(ex,ey);
-        ctx.lineTo(ex-Math.cos(angle+0.4)*ah, ey-Math.sin(angle+0.4)*ah);
-        ctx.stroke();
-      };
-      // vecteur vitesse réelle (jaune) : direction effective de déplacement
-      drawArrow(selAgent.x, selAgent.y, selAgent.angle, 26, 'rgba(255,214,90,0.95)');
-      // vecteur désiré (cyan) : ce que la somme des comportements "voudrait" comme direction
-      if(selAgent._lastHasDesire && (selAgent._lastDesiredX||selAgent._lastDesiredY)){
-        const da = Math.atan2(selAgent._lastDesiredY ?? 0, selAgent._lastDesiredX ?? 0);
-        drawArrow(selAgent.x, selAgent.y, da, 22, 'rgba(95,196,232,0.9)');
-      }
-      ctx.restore();
-    }
-
+  const drop = scenario === 'poisson' ? 13 : scenario === 'heider' ? 4 : 3;
+  for (const a of agents) {
+    ctx.save(); ctx.translate(a.x + drop * 0.7, a.y + drop); ctx.rotate(a.angle);
+    drawFigureShadow(ctx, scenario, TYPES[a.type], a.type, th.shadow);
     ctx.restore();
+  }
+  for (const o of state.obstacles) drawSlab(ctx, o.points, o.thickness, th.wall, th.wallTop, th.shadow);
+  for (const d of state.doors) {
+    if (d.open) {
+      ctx.save(); ctx.lineCap = 'round'; tracePoints(ctx, d.points);
+      ctx.strokeStyle = th.doorTop; ctx.lineWidth = 2.5; ctx.setLineDash([6, 7]); ctx.stroke(); ctx.restore();
+    } else drawSlab(ctx, d.points, d.thickness, th.door, th.doorTop, th.shadow);
+  }
+  if (scenario === 'foule') for (const al of state.alarms) drawAlarm(ctx, al.x, al.y, t, th.panic);
+
+  for (const a of agents) drawAgent(ctx, a, state, th);
+  drawSelection(ctx, state, th);
+  ctx.restore();
 }

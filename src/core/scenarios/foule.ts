@@ -1,7 +1,7 @@
 import type { AgentTypeDef, ScenarioSliderDefaults } from '../types';
 
 export const types: Record<string, AgentTypeDef> = {
-  pieton: { color: '#c9a86a', shape: 'triangleSmall', radius: 5, label: 'Piéton' },
+  pieton: { color: '#f1dcb4', shape: 'triangleSmall', radius: 5, label: 'Piéton' },
 };
 
 export const sliderDefaults: ScenarioSliderDefaults = {
