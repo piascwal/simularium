@@ -9,417 +9,208 @@
 <link rel="icon" type="image/png" sizes="16x16" href="/favicon-16.png">
 <link rel="apple-touch-icon" href="/apple-touch-icon.png">
 <link rel="manifest" href="/manifest.webmanifest">
-<meta name="theme-color" content="#0a0c0e">
+<meta name="theme-color" content="#17181a">
 <meta name="description" content="Quatre simulations d'agents — Heider-Simmel, colonie de fourmis, banc de poissons, foule humaine.">
 <!-- iOS ne lit pas le manifest : ces balises sont nécessaires pour "Sur l'écran d'accueil". -->
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <meta name="apple-mobile-web-app-title" content="Simularium">
-<style>
-  :root{
-    --bg:#0a0c0e;
-    --panel:#111417;
-    --line:#22282e;
-    --ink:#d8dee3;
-    --dim:#6b7680;
-    --chasseur:#e0523f;
-    --fugitif:#e8b84b;
-    --gardien:#4f9dd6;
-    --neutre:#8a8f94;
-    --refuge:#59c48c;
-    --urgence:#ff3366;
-  }
-  *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
-  html,body{margin:0;height:100%;background:var(--bg);color:var(--ink);
-    font-family:'Courier New',ui-monospace,monospace;overflow:hidden;
-    overscroll-behavior:none;touch-action:none;-webkit-user-select:none;user-select:none}
-  #app{position:relative;height:100%;width:100%}
-  #stage{position:absolute;inset:0}
-  canvas{display:block;width:100%;height:100%;touch-action:none}
-  #panel{
-    position:fixed;left:0;right:0;bottom:0;width:100%;
-    max-height:78vh;background:var(--panel);
-    border-top:1px solid var(--line);
-    border-radius:16px 16px 0 0;
-    padding:0 18px calc(18px + env(safe-area-inset-bottom));
-    transform:translateY(calc(100% - 34px));
-    transition:transform .28s ease;
-    z-index:30;
-    box-shadow:0 -8px 30px rgba(0,0,0,.45);
-    touch-action:pan-y;
-    overflow-y:auto;
-  }
-  /* Le scroll vertical du panneau doit pouvoir "traverser" un slider sans le déplacer par
-     inadvertance : seul un geste clairement horizontal sur le curseur le fait bouger. */
-  #panel input[type="range"]{
-    touch-action: pan-y;
-  }
-  #panel.open{transform:translateY(0)}
-  #dragHandle{
-    display:flex;align-items:center;justify-content:space-between;
-    padding:8px 2px 8px;margin:0 -2px 8px;cursor:pointer;position:sticky;
-    top:0;background:var(--panel);z-index:5;
-  }
-  #dragHandle .bar{
-    position:absolute;top:-2px;left:50%;transform:translateX(-50%);
-    width:36px;height:4px;border-radius:2px;background:var(--line);
-  }
-  #dragHandle span{font-size:12px;letter-spacing:.08em;text-transform:uppercase;color:var(--dim)}
-  #dragHandle .chev{font-size:14px;color:var(--dim);transition:transform .25s}
-  #panel.open #dragHandle .chev{transform:rotate(180deg)}
-
-  #burgerBtn{display:none}
-
-  /* Desktop / grand écran : le panneau "feuille remontant du bas" devient un vrai tiroir latéral
-     à droite, de largeur fixe raisonnable, plutôt qu'une bande pleine largeur disproportionnée. */
-  @media (min-width: 820px){
-    #burgerBtn{
-      display:flex;align-items:center;justify-content:center;
-      position:fixed;top:16px;right:16px;z-index:250;
-      width:44px;height:44px;border-radius:8px;
-      background:var(--panel);border:1px solid var(--line);color:var(--ink);
-      font-size:18px;cursor:pointer;
-    }
-    #dragHandle{display:none}
-    #panel{
-      left:auto;right:0;top:0;bottom:0;width:400px;max-width:90vw;
-      max-height:100vh;border-radius:16px 0 0 16px;
-      padding:20px 18px calc(18px + env(safe-area-inset-bottom));
-      transform:translateX(105%);
-      box-shadow:-8px 0 30px rgba(0,0,0,.45);
-    }
-    #panel.open{transform:translateX(0)}
-  }
-  .type-btn, .tool-btn, .act-btn{padding:12px 8px;font-size:12.5px}
-  input[type=range]{height:28px}
-  h1{
-    font-size:13px;letter-spacing:.12em;text-transform:uppercase;
-    color:var(--dim);margin:0 0 4px;font-weight:600;
-  }
-  .sub{font-size:11px;color:var(--dim);margin:0 0 14px;line-height:1.5}
-  .group{margin-bottom:18px;border-top:1px solid var(--line);padding-top:14px}
-  .collapsible{margin-bottom:18px;border-top:1px solid var(--line);padding-top:14px}
-  .collapse-header{
-    width:100%;display:flex;align-items:center;justify-content:space-between;gap:8px;
-    background:#1b2025;border:1px solid var(--line);border-radius:8px;color:var(--ink);
-    padding:10px 12px;font:inherit;cursor:pointer;
-    position:sticky;top:var(--drag-handle-h, 40px);z-index:4;
-  }
-  .collapse-header:active{background:#232a31}
-  .collapse-header .label{margin:0}
-  .collapse-header .chev{color:var(--dim);font-size:11px;transition:transform .2s ease}
-  .collapsible.collapsed .collapse-header .chev{transform:rotate(-90deg)}
-  .collapse-body{margin-top:10px}
-  .collapsible.collapsed .collapse-body{display:none}
-  .collapse-hint{font-size:10px;color:var(--dim);font-weight:400}
-  .group:first-of-type{border-top:none;padding-top:0}
-  .label{font-size:10px;text-transform:uppercase;letter-spacing:.1em;
-    color:var(--dim);margin-bottom:8px;display:block}
-  .types{display:grid;grid-template-columns:1fr 1fr;gap:6px}
-  .type-btn{
-    border:1px solid var(--line);background:transparent;color:var(--ink);
-    padding:8px 6px;font-family:inherit;font-size:11px;cursor:pointer;
-    border-radius:3px;display:flex;align-items:center;gap:6px;text-align:left;
-  }
-  .type-btn .dot{width:9px;height:9px;border-radius:2px;flex-shrink:0}
-  .type-btn-label{flex:1}
-  .type-btn-count{margin-left:auto;font-weight:700;color:var(--refuge)}
-  .type-btn.active{border-color:var(--ink);background:#232a31;box-shadow:inset 0 0 0 1px rgba(255,255,255,.18);font-weight:700}
-  .tool-row{display:flex;gap:6px;margin-top:8px}
-  .tool-btn{
-    flex:1;border:1px solid var(--line);background:transparent;color:var(--ink);
-    padding:7px 4px;font-family:inherit;font-size:10.5px;cursor:pointer;border-radius:3px;
-  }
-  .tool-btn.active{border-color:var(--refuge);color:var(--refuge);background:rgba(89,196,140,.14);font-weight:700}
-  .toggle-row{
-    display:flex;align-items:center;gap:10px;font-size:11.5px;
-    cursor:pointer;padding:4px 0;color:var(--ink);
-  }
-  .toggle-row input{width:18px;height:18px;accent-color:var(--fugitif);flex-shrink:0}
-  #loomingMode{accent-color:var(--urgence)}
-  .slider-row{margin-bottom:10px}
-  .slider-row .top{display:flex;justify-content:space-between;font-size:10.5px;
-    color:var(--dim);margin-bottom:3px}
-  input[type=range]{width:100%;accent-color:var(--ink)}
-  #panicRadius{accent-color:var(--urgence)}
-  .actions{display:flex;gap:6px;flex-wrap:wrap;margin-bottom:14px}
-  .act-btn{
-    flex:1;min-width:70px;border:1px solid var(--line);background:#161a1e;
-    color:var(--ink);padding:9px 4px;font-family:inherit;font-size:11px;
-    cursor:pointer;border-radius:3px;text-transform:uppercase;letter-spacing:.05em;
-  }
-  .act-btn:hover{border-color:var(--ink)}
-  .act-btn.running{border-color:var(--refuge);color:var(--refuge);background:rgba(89,196,140,.1)}
-  #playBtn{border-color:var(--refuge);color:var(--refuge)}
-  .legend{font-size:10.5px;color:var(--dim);line-height:1.7;margin-top:4px}
-  .hidden{display:none!important}
-  .primitive-badges{display:flex;flex-direction:column;gap:6px;margin-top:4px}
-  .prim-badge{background:rgba(255,255,255,0.04);border:1px solid rgba(255,255,255,0.08);border-radius:8px;padding:6px 8px}
-  .prim-head{display:flex;align-items:center;gap:6px;font-size:11px;font-weight:600}
-  .prim-dot{width:7px;height:7px;border-radius:50%;flex-shrink:0}
-  .prim-label{flex:1}
-  .prim-status{font-size:9px;color:var(--dim);text-transform:uppercase;letter-spacing:0.3px}
-  .prim-desc{font-size:10px;color:var(--dim);margin-top:3px;line-height:1.4}
-  .prim-ref{font-size:9px;color:var(--dim);opacity:0.75;font-style:italic;margin-top:2px}
-  .prim-ref-none{opacity:0.6}
-
-  #scenarioScreen{
-    position:fixed;inset:0;z-index:200;background:var(--bg);
-    display:flex;align-items:center;justify-content:center;padding:24px;
-    overflow-y:auto;
-  }
-  #scenarioScreen.hidden{display:none}
-  #closeScenarioScreen{
-    position:absolute;top:16px;right:16px;background:rgba(255,255,255,.06);border:none;
-    color:var(--ink);width:34px;height:34px;border-radius:50%;font-size:15px;cursor:pointer;
-  }
-  .scenario-screen-inner{max-width:420px;width:100%}
-  .app-brand{
-    font-size:12px;letter-spacing:.32em;text-transform:uppercase;font-weight:700;
-    text-align:center;color:var(--dim);margin:0 0 6px;
-  }
-  .scenario-title{
-    font-size:20px;font-weight:700;text-align:center;margin:0 0 22px;color:var(--ink);
-  }
-  .scenario-picker{display:flex;flex-direction:column;gap:12px}
-  .scenario-card{
-    background:var(--panel);border:1px solid var(--line);border-radius:14px;
-    padding:16px 18px;text-align:left;cursor:pointer;color:var(--ink);
-    display:flex;flex-direction:column;gap:5px;
-  }
-  .scenario-card:active{background:rgba(255,255,255,.06)}
-  .scenario-card .sc-name{font-size:15px;font-weight:700}
-  .scenario-card .sc-desc{font-size:12px;color:var(--dim);line-height:1.4}
-  #statsChart{background:rgba(255,255,255,.03);border:1px solid rgba(255,255,255,.08);border-radius:8px;padding:6px}
-  #statsChart svg{width:100%;display:block}
-  .stats-legend{display:flex;flex-wrap:wrap;gap:8px;font-size:10px;color:var(--dim);margin-top:6px}
-  .stats-legend .sl-item{display:flex;align-items:center;gap:4px}
-  .stats-legend .sl-dot{width:7px;height:7px;border-radius:50%}
-  .legend b{color:var(--ink)}
-  #hint{
-    position:absolute;top:12px;left:12px;font-size:11px;color:var(--dim);
-    pointer-events:none;background:rgba(10,12,14,.7);padding:6px 10px;border-radius:3px;
-  }
-  #popCounter{
-    position:absolute;bottom:12px;left:12px;font-size:10.5px;color:var(--dim);
-    pointer-events:none;background:rgba(10,12,14,.78);padding:6px 10px;border-radius:6px;
-    display:flex;flex-direction:column;gap:2px;
-  }
-  #popCounter .pc-row{display:flex;align-items:center;gap:6px}
-  #popCounter .pc-dot{width:7px;height:7px;border-radius:50%;flex-shrink:0}
-  #popCounter b{color:#fff}
-  #firstRunHint{
-    position:absolute;top:56px;left:50%;transform:translateX(-50%);
-    max-width:min(86vw,340px);font-size:11px;color:var(--ink);text-align:center;
-    pointer-events:none;background:rgba(14,16,18,.92);border:1px solid var(--line);
-    padding:9px 14px;border-radius:8px;z-index:220;opacity:0;
-  }
-  #firstRunHint.show{opacity:1}
-  @media (prefers-reduced-motion: no-preference){
-    #firstRunHint{transition:opacity .4s ease}
-  }
-  #inspector{
-    position:absolute;top:12px;right:12px;max-width:220px;
-    background:rgba(14,16,18,.92);border:1px solid rgba(255,255,255,.1);border-radius:8px;
-    font-size:11px;color:var(--dim);overflow:hidden;backdrop-filter:blur(4px);
-  }
-  .insp-head{
-    display:flex;justify-content:space-between;align-items:center;gap:8px;
-    padding:7px 9px;background:rgba(255,255,255,.05);font-weight:600;color:#fff;font-size:12px;
-  }
-  #inspClose{
-    background:none;border:none;color:var(--dim);font-size:13px;cursor:pointer;padding:0 3px;
-  }
-  #inspBody{padding:8px 9px;display:flex;flex-direction:column;gap:4px;line-height:1.5}
-  #inspBody b{color:#fff}
-
-  /* Menu rapide (appui long sur la scène, mobile) : évite d'ouvrir le panneau complet
-     pour les actions les plus fréquentes — voir ui/quickMenu.ts pour son positionnement. */
-  #quickMenu{
-    position:fixed;z-index:300;display:flex;gap:6px;
-    background:rgba(14,16,18,.96);border:1px solid rgba(255,255,255,.14);
-    border-radius:16px;padding:8px;box-shadow:0 10px 34px rgba(0,0,0,.55);
-    backdrop-filter:blur(6px);
-  }
-  #quickMenu.hidden{display:none}
-  #quickMenu button{
-    width:46px;height:46px;border-radius:11px;border:1px solid var(--line);
-    background:#161a1e;color:var(--ink);font-size:19px;cursor:pointer;
-    display:flex;align-items:center;justify-content:center;padding:0;
-  }
-  #quickMenu button:active{background:#232a31;border-color:var(--refuge)}
-  #quickMenu button.active{border-color:var(--refuge);color:var(--refuge)}
-</style>
+<link rel="stylesheet" href="/src/styles.css">
 </head>
-<body>
+<body data-scene="heider">
 <div id="scenarioScreen">
-  <button id="closeScenarioScreen" class="hidden">✕</button>
-  <div class="scenario-screen-inner">
-    <div class="app-brand">Simularium</div>
-    <h1 class="scenario-title">Choisis un scénario</h1>
-    <div class="scenario-picker">
-      <button class="scenario-card" data-scenario="heider">
-        <span class="sc-name">Heider-Simmel</span>
-        <span class="sc-desc">L'expérience de 1944 : l'attribution spontanée d'intentions à de simples formes en mouvement.</span>
-      </button>
-      <button class="scenario-card" data-scenario="ants">
-        <span class="sc-name">Colonie de fourmis</span>
-        <span class="sc-desc">Intelligence collective : phéromones, castes, division du travail.</span>
-      </button>
-      <button class="scenario-card" data-scenario="poisson">
-        <span class="sc-name">Banc de poissons</span>
-        <span class="sc-desc">Auto-organisation : cohésion, alignement, séparation (Boids).</span>
-      </button>
-      <button class="scenario-card" data-scenario="foule">
-        <span class="sc-name">Foule humaine</span>
-        <span class="sc-desc">Panique, effet de harde, et l'embouteillage paradoxal d'une sortie qu'on veut atteindre trop vite.</span>
-      </button>
-    </div>
+  <header class="home-head">
+    <h1>Simularium</h1>
+    <p>Un théâtre d’agents. Des règles locales, et l’histoire que tu y vois.</p>
+  </header>
+  <button id="closeScenarioScreen" class="icon-btn hidden" aria-label="Revenir à la scène"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
+  <div class="scenario-picker">
+    <button class="scenario-card" data-scenario="heider">
+      <canvas aria-hidden="true"></canvas>
+      <span class="sc-text"><span class="sc-name">Heider-Simmel</span><span class="sc-desc">Trois formes bougent. Tu y verras une histoire, comme en 1944.</span></span>
+    </button>
+    <button class="scenario-card" data-scenario="ants">
+      <canvas aria-hidden="true"></canvas>
+      <span class="sc-text"><span class="sc-name">Colonie de fourmis</span><span class="sc-desc">Personne ne commande. Les pistes odorantes décident.</span></span>
+    </button>
+    <button class="scenario-card" data-scenario="poisson">
+      <canvas aria-hidden="true"></canvas>
+      <span class="sc-text"><span class="sc-name">Banc de poissons</span><span class="sc-desc">Chacun suit ses voisins, et le banc tourne comme un seul corps.</span></span>
+    </button>
+    <button class="scenario-card" data-scenario="foule">
+      <canvas aria-hidden="true"></canvas>
+      <span class="sc-text"><span class="sc-name">Foule humaine</span><span class="sc-desc">Plus on se presse vers la sortie, moins on sort.</span></span>
+    </button>
   </div>
 </div>
 <div id="app">
-  <button id="burgerBtn">☰</button>
   <div id="stage">
     <canvas id="cv"></canvas>
-    <div id="hint">Touche la scène pour placer le type sélectionné.</div>
-    <div id="firstRunHint"></div>
+    <header id="topbar">
+      <button id="openScenarioScreen" aria-label="Changer de scénario"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="4" width="7" height="7"/><rect x="13" y="4" width="7" height="7"/><rect x="4" y="13" width="7" height="7"/><rect x="13" y="13" width="7" height="7"/></svg><span id="currentScenarioLabel">Heider-Simmel</span></button>
+      <button id="burgerBtn" class="icon-btn" aria-label="Réglages et explications" aria-expanded="false" aria-controls="panel"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h9M19 7h1M4 17h1M11 17h9"/><circle cx="16" cy="7" r="2.6"/><circle cx="8" cy="17" r="2.6"/></svg></button>
+    </header>
+    <div id="firstRunHint" role="status"></div>
     <div id="popCounter"></div>
     <div id="inspector" class="hidden">
       <div class="insp-head">
-        <span id="inspTitle">—</span>
-        <button id="inspClose">✕</button>
+        <span id="inspTitle"></span>
+        <button id="inspClose" class="icon-btn" aria-label="Fermer la fiche"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 7l10 10M17 7L7 17"/></svg></button>
       </div>
       <div id="inspBody"></div>
     </div>
+    <div id="narration"><p id="narrSeen"></p><p id="narrRule"></p></div>
+    <div id="placeBar" class="hidden">
+      <span id="hint"></span>
+      <div id="countRow" class="seg" role="group" aria-label="Nombre posé à chaque touche">
+        <button data-count="1" class="active">1</button><button data-count="5">5</button><button data-count="10">10</button>
+      </div>
+      <label id="rowThickness" class="hidden"><span>Épaisseur <b id="vThickness"></b></span><input type="range" id="thickness" min="8" max="60" value="20" step="2"></label>
+    </div>
+    <div id="undoBar" class="hidden" role="status"><span id="undoText"></span><button id="undoBtn">Annuler</button></div>
     <div id="quickMenu" class="hidden">
-      <button id="qmRun" data-qm="toggleRun" aria-label="Lecture / pause">▶</button>
+      <button id="qmRun" data-qm="toggleRun" aria-label="Lecture / pause"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 5l12 7-12 7z" class="fill"/></svg></button>
       <button id="qmSpeed" data-qm="cycleSpeed" aria-label="Vitesse de simulation">×1</button>
-      <button id="qmInspect" data-qm="toggleInspect" aria-label="Mode inspection">🔍</button>
-      <button id="qmPlace" data-qm="backToPlace" aria-label="Mode placement">✛</button>
+      <button id="qmInspect" data-qm="toggleInspect" aria-label="Observer"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6"/><path d="M15.5 15.5L20 20"/></svg></button>
+      <button id="qmPlace" data-qm="backToPlace" aria-label="Placer"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg></button>
     </div>
   </div>
-  <div id="panel">
-    <div id="dragHandle"><span class="bar"></span><span>Menu</span><span class="chev">▲</span></div>
-    <h1 id="currentScenarioLabel">Heider-Simmel</h1>
-    <div class="actions">
-      <button class="act-btn" id="playBtn">▶ Lancer</button>
-      <button class="act-btn" id="clearBtn">Vider la scène</button>
-    </div>
 
-    <div class="group">
-      <button class="act-btn" id="openScenarioScreen" style="width:100%;">☰ Menu principal</button>
+  <div id="dock">
+    <div class="transport">
+      <button id="playBtn" aria-label="Lancer"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 5l12 7-12 7z" class="fill i-play"/><path d="M7 5h4v14H7zM14 5h4v14h-4z" class="fill i-pause"/></svg><span>Lancer</span></button>
+      <button id="speedCycleBtn" class="dock-btn" aria-label="Vitesse ×1">×1</button>
+      <button id="restartBtn" class="dock-btn" aria-label="Recommencer la scène"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12a7 7 0 1 0 2.4-5.3"/><path d="M4.5 4v4.5H9"/></svg></button>
     </div>
-
-    <div class="group">
-      <span class="label">Placer</span>
+    <div class="palette">
+      <div class="tool-row lead"><button class="tool-btn" id="inspectBtn"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6"/><path d="M15.5 15.5L20 20"/></svg><span>Observer</span></button></div>
       <div class="types" id="typesContainer"></div>
       <div class="tool-row" id="toolRow">
-        <button class="tool-btn" id="inspectBtn">🔍 Inspecter</button>
-        <button class="tool-btn" id="refugeBtn">+ Refuge</button>
-        <button class="tool-btn" id="foodBtn">+ Nourriture</button>
-        <button class="tool-btn hidden" id="exitBtn">+ Sortie</button>
-        <button class="tool-btn hidden" id="alarmBtn">+ Alarme</button>
-        <button class="tool-btn" id="obstacleBtn">+ Obstacle</button>
-        <button class="tool-btn hidden" id="porteBtn">+ Porte</button>
-        <button class="tool-btn" id="eraseBtn">Effacer</button>
-      </div>
-      <div class="slider-row hidden" id="rowThickness">
-        <div class="top"><span>Épaisseur du tracé</span><span id="vThickness"></span></div>
-        <input type="range" id="thickness" min="8" max="60" value="20" step="2">
+        <button class="tool-btn" id="refugeBtn"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="7.5"/><circle cx="12" cy="12" r="2" class="fill"/></svg><span>Refuge</span></button>
+        <button class="tool-btn" id="foodBtn"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="8" r="3"/><circle cx="8" cy="14" r="3"/><circle cx="16" cy="14" r="3"/></svg><span>Nourriture</span></button>
+        <button class="tool-btn hidden" id="exitBtn"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M10 4h9v16h-9M4 12h10M11 8.5l3.5 3.5-3.5 3.5"/></svg><span>Sortie</span></button>
+        <button class="tool-btn hidden" id="alarmBtn"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4a5 5 0 0 1 5 5v5l2 3H5l2-3V9a5 5 0 0 1 5-5zM10 20h4"/></svg><span>Alarme</span></button>
+        <button class="tool-btn" id="obstacleBtn"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16v10H4zM4 12h16M10 7v5M15 12v5"/></svg><span>Mur</span></button>
+        <button class="tool-btn hidden" id="porteBtn"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 20V4h10v16M4 20h16M14 12v1"/></svg><span>Porte</span></button>
+        <button class="tool-btn" id="eraseBtn"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 19l-5-5 9-9 7 7-7 7zM8.5 9.5l7 7M9 19h11"/></svg><span>Gomme</span></button>
       </div>
     </div>
+  </div>
 
-    <div class="group">
-      <div class="slider-row">
-        <div class="top"><span>Taille de la zone de jeu</span><span id="vZone"></span></div>
-        <input type="range" id="zone" min="100" max="280" value="100" step="10">
+  <aside id="panel" aria-label="Réglages et explications" inert>
+    <div id="dragHandle">
+      <div class="tabs" role="tablist">
+        <button role="tab" data-tab="tabLearn" aria-selected="true">Comprendre</button>
+        <button role="tab" data-tab="tabTune" aria-selected="false">Régler</button>
+        <button role="tab" data-tab="tabMeasure" aria-selected="false">Mesurer</button>
       </div>
+      <button id="closePanel" class="icon-btn" aria-label="Fermer"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
     </div>
-
-    <div class="collapsible collapsed" id="configCollapse">
-      <button class="collapse-header" data-collapse="configCollapse">
-        <span class="label">Configuration</span>
-        <span class="chev">▾</span>
+    <div id="tabLearn" role="tabpanel">
+    <div class="collapsible" id="legendHeider">
+      <button class="collapse-header" data-collapse="legendHeider">
+        <span class="label">L'expérience originale (1944)</span>
+        <span class="chev"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg></span>
       </button>
       <div class="collapse-body">
-        <div style="margin-bottom:16px;">
-          <span class="label" style="display:block;margin-bottom:8px;">Avance rapide (écoulement du temps)</span>
-          <button class="act-btn" id="speedCycleBtn" style="width:100%;">⏩ Vitesse ×1</button>
-          <label class="toggle-row" style="margin-top:10px;">
-            <input type="checkbox" id="showPopCounter" checked>
-            <span>Afficher la population en direct</span>
-          </label>
+        <div class="legend">
+          Fritz Heider et Marianne Simmel ont montré à des observateurs un court film où un grand triangle, un petit triangle et un cercle se déplaçaient simplement autour d'un rectangle ouvert. Sans qu'on leur dise quoi que ce soit, les observateurs ont spontanément raconté une histoire : "le grand triangle est méchant, il embête le petit cercle", "le cercle a peur et se réfugie"... alors qu'il ne s'agit que de formes géométriques sans intention réelle.<br><br>
+          Ce scénario recrée ce dispositif à l'identique : les formes ci-dessous n'ont ni peur ni intention — seuls des mouvements simples de poursuite, de fuite et d'interposition suffisent à déclencher cette attribution chez toi, l'observateur.
         </div>
-
-        <div style="margin-bottom:16px;">
-          <span class="label" style="display:block;margin-bottom:8px;">Bords de l'écran</span>
-          <div class="types">
-            <button class="type-btn boundary-btn active" data-boundary="bounce">Rebond</button>
-            <button class="type-btn boundary-btn" data-boundary="perceive">Perçu comme obstacle</button>
-            <button class="type-btn boundary-btn" data-boundary="wrap">Sans limite (torique)</button>
-          </div>
-        </div>
-
-        <div id="behaviorGroupHeider" style="margin-bottom:16px;">
-          <span class="label" style="display:block;margin-bottom:8px;">Comportement</span>
-          <label class="toggle-row">
-            <input type="checkbox" id="loomingMode" checked>
-            <span style="color:var(--urgence)">Effet Looming (Sursaut d'urgence)</span>
-          </label>
-        </div>
-
-        <div class="hidden" id="ecologyGroupPoisson" style="margin-bottom:16px;">
-          <span class="label" style="display:block;margin-bottom:8px;">Écologie proie-prédateur</span>
-          <label class="toggle-row">
-            <input type="checkbox" id="predationMode">
-            <span>Prédation par contact (le prédateur mange le poisson)</span>
-          </label>
-          <label class="toggle-row">
-            <input type="checkbox" id="popDynamicsMode">
-            <span>Dynamique de population (faim / mort / naissance)</span>
-          </label>
-          <label class="toggle-row hidden" id="rowNoLimit">
-            <input type="checkbox" id="noCapacityLimit">
-            <span>Pas de limite (croissance non bornée)</span>
-          </label>
-        </div>
-
-        <div class="hidden" id="behaviorGroupAnts" style="margin-bottom:16px;">
-          <span class="label" style="display:block;margin-bottom:8px;">Affichage</span>
-          <label class="toggle-row">
-            <input type="checkbox" id="showPherReturn" checked>
-            <span style="color:#78c46e">Piste de retour (recrutement)</span>
-          </label>
-          <label class="toggle-row">
-            <input type="checkbox" id="showPherSearch" checked>
-            <span style="color:#e8965c">Piste de recherche (exploration)</span>
-          </label>
-        </div>
-
-        <div class="hidden" id="antGrowthGroup">
-          <span class="label" style="display:block;margin-bottom:8px;">Croissance de la colonie</span>
-          <label class="toggle-row">
-            <input type="checkbox" id="antNoCapacityLimit">
-            <span>Pas de limite (croissance non bornée)</span>
-          </label>
-        </div>
-
-        <div class="hidden" id="crowdGroup">
-          <span class="label" style="display:block;margin-bottom:8px;">Comportement de la sortie</span>
-          <label class="toggle-row">
-            <input type="checkbox" id="exitRemovesAgents" checked>
-            <span>Sortie = évacuation (sinon point de rassemblement)</span>
-          </label>
-        </div>
-
-        <button class="act-btn" id="resetConfigBtn" style="width:100%;margin-top:6px;">↺ Réinitialiser la configuration</button>
       </div>
     </div>
 
-    <div class="collapsible collapsed" id="slidersCollapse">
+    <div class="collapsible" id="legendHeiderTypes">
+      <button class="collapse-header" data-collapse="legendHeiderTypes">
+        <span class="label">Légende</span>
+        <span class="chev"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg></span>
+      </button>
+      <div class="collapse-body">
+        <div class="legend">
+          <b>Chasseur</b> — poursuit et bouscule.<br>
+          <b>Fugitif</b> — fuit en priorité absolue, puis cherche le refuge s'il est en sécurité.<br>
+          <b>Gardien</b> — s'interpose, repousse le chasseur.<br>
+          <b>Errant</b> — dérive, indifférent au but.<br>
+          <b>Refuge / Obstacle</b> — infranchissable ou visé.<br>
+          <b class="k-panic">Effet Looming</b> — réponse motrice automatique de survie si la menace franchit un seuil critique (renforce la lecture "il a peur" pour l'observateur).
+        </div>
+      </div>
+    </div>
+
+    <div class="collapsible hidden" id="legendAnts">
+      <button class="collapse-header" data-collapse="legendAnts">
+        <span class="label">Légende</span>
+        <span class="chev"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg></span>
+      </button>
+      <div class="collapse-body">
+        <div class="legend">
+          <b>Ouvrière</b> — cherche la nourriture au hasard ou en suivant la piste de phéromone, revient au nid en ligne directe une fois chargée, en déposant sa propre piste.<br>
+          <b>Éclaireuse</b> — explore sans jamais suivre les pistes existantes ; si elle trouve de la nourriture, elle marque un chemin de retour plus fort pour recruter les ouvrières.<br>
+          <b>Soldat</b> — patrouille près du nid ; poursuit et neutralise tout intrus détecté.<br>
+          <b>Intrus</b> — traque les ouvrières et éclaireuses isolées ; les élimine s'il les rattrape avant un soldat.<br>
+          <b>Reine</b> — immobile, pond de nouvelles ouvrières tant que la colonie n'est pas au maximum ; sa vitesse de ponte augmente avec le nombre de nourrices à proximité.<br>
+          <b>Nourrice</b> — reste près du nid, ne butine jamais, accélère la ponte de la reine.<br>
+          <b>Fossoyeuse</b> — récupère les cadavres au sol et les évacue vers la décharge (cercle en pointillés).<br>
+          <b class="k-corpse">Croix brune</b> — cadavre en attente d'évacuation ; disparaît seul après 20s si personne ne s'en occupe.<br>
+          <b>Nourriture</b> — chaque grain rouge est une part du stock ; la grappe rétrécit à mesure que les ouvrières la récoltent.<br>
+          <b class="k-return">Piste verte</b> — phéromone de retour (recrutement), effectivement suivie par les autres ouvrières.<br>
+          <b class="k-search">Piste orange</b> — phéromone de recherche ; une fourmi chargée la suit au retour pour retracer le chemin réellement praticable, en complément de sa boussole interne.<br>
+          <b class="k-follow">Anneau bleu</b> — cette fourmi vient de détecter et de suivre la piste de retour d'une autre.
+        </div>
+      </div>
+    </div>
+
+    <div class="collapsible hidden" id="legendPoisson">
+      <button class="collapse-header" data-collapse="legendPoisson">
+        <span class="label">Légende</span>
+        <span class="chev"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg></span>
+      </button>
+      <div class="collapse-body">
+        <div class="legend">
+          <b>Poisson</b> — s'aligne, se rapproche et s'écarte de ses voisins selon les 3 curseurs de cohésion/alignement/séparation (Boids). Fuit un prédateur détecté, priorité absolue.<br>
+          <b>Prédateur</b> — poursuit le poisson le plus proche à portée de perception, exactement comme le chasseur de Heider-Simmel (même mécanisme générique, autre habillage).<br>
+          <b class="k-panic">Effet Looming</b> — réponse de fuite automatique si le prédateur franchit le seuil critique.<br>
+          <b>Effet de confusion</b> — avec la Prédation par contact activée, la capture n'est plus automatique : plus le poisson ciblé a de voisins proches, plus il a de chances d'échapper à l'attaque. La prédation de bordure (poissons en périphérie plus souvent capturés) en découle naturellement, mesurée dans l’onglet Régler.<br>
+          Le mécanisme de poursuite/fuite est le même que chasseur/fugitif de Heider-Simmel (même primitive générique, autre habillage), mais Prédation par contact et Dynamique de population (faim/naissance) sont exclusifs à ce scénario — ils n'ont pas leur place dans une expérience de perception pure.
+        </div>
+      </div>
+    </div>
+
+    <div class="collapsible hidden" id="legendFoule">
+      <button class="collapse-header" data-collapse="legendFoule">
+        <span class="label">Légende</span>
+        <span class="chev"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg></span>
+      </button>
+      <div class="collapse-body">
+        <div class="legend">
+          <b>Piéton</b> — cherche en permanence la sortie la plus proche, s'aligne partiellement sur ses voisins (effet de harde), et ralentit quand il est tassé (congestion).<br>
+          <b>Sortie</b> — objectif recherché par tous les piétons ; par défaut, un piéton qui l'atteint est évacué (disparaît). Désactivable dans Régler pour en faire un simple point de rassemblement où les piétons s'accumulent sans disparaître.<br>
+          <b class="k-panic">Alarme</b> — déclenche la panique (Looming) chez tout piéton à proximité, qui fuit tout en continuant de viser une sortie.<br>
+          <b>Congestion</b> — plus les piétons sont tassés localement, plus ils ralentissent : c'est ce mécanisme qui crée l'embouteillage paradoxal à la sortie, pas la panique elle-même. Monte le curseur pour l'exagérer, descends-le à zéro pour t'en convaincre par contraste.
+        </div>
+      </div>
+    </div>
+
+    <div class="collapsible collapsed" id="scienceCollapse">
+      <button class="collapse-header" data-collapse="scienceCollapse">
+        <span class="label">Fondement scientifique de la configuration actuelle</span>
+        <span class="chev"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg></span>
+      </button>
+      <div class="collapse-body">
+        <div id="primitiveBadges" class="primitive-badges"></div>
+      </div>
+    </div>
+
+    </div>
+    <div id="tabTune" role="tabpanel" class="hidden">
+    <div class="slider-row zone-row">
+      <div class="top"><span>Taille du monde</span><span id="vZone"></span></div>
+      <input type="range" id="zone" min="50" max="280" value="100" step="5">
+    </div>
+    <div class="collapsible" id="slidersCollapse">
       <button class="collapse-header" data-collapse="slidersCollapse">
         <span class="label">Curseurs</span>
-        <span class="chev">▾</span>
+        <span class="chev"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg></span>
       </button>
       <div class="collapse-body">
         <div class="slider-row">
@@ -435,7 +226,7 @@
           <input type="range" id="speed" min="10" max="100" value="45">
         </div>
         <div class="slider-row" id="rowPanic">
-          <div class="top"><span style="color:var(--urgence)">Zone de déclenchement (Looming)</span><span id="vPanic"></span></div>
+          <div class="top"><span class="k-panic">Zone de déclenchement (Looming)</span><span id="vPanic"></span></div>
           <input type="range" id="panicRadius" min="20" max="250" value="80">
         </div>
         <div class="slider-row">
@@ -443,7 +234,7 @@
           <input type="range" id="avoidance" min="30" max="200" value="30" step="5">
         </div>
 
-        <div class="slider-row hidden" id="rowStarvation" style="margin-top:12px;">
+        <div class="slider-row hidden" id="rowStarvation">
           <div class="top"><span>Résistance à la faim (prédateur)</span><span id="vStarvation"></span></div>
           <input type="range" id="starvation" min="5" max="60" value="20" step="1">
         </div>
@@ -456,8 +247,8 @@
           <input type="range" id="capacitySlider" min="5" max="60" value="24" step="1">
         </div>
 
-        <div class="hidden" id="behaviorGroupPoisson" style="margin-top:12px;">
-          <span class="label" style="display:block;margin-bottom:8px;">Comportement du banc (Boids)</span>
+        <div class="block hidden" id="behaviorGroupPoisson">
+          <span class="label">Comportement du banc (Boids)</span>
           <div class="slider-row">
             <div class="top"><span>Cohésion</span><span id="vCohesion"></span></div>
             <input type="range" id="cohesion" min="0" max="20" value="5" step="1">
@@ -474,15 +265,15 @@
             <div class="top"><span>Force de l'effet de confusion</span><span id="vConfusion"></span></div>
             <input type="range" id="confusion" min="0" max="100" value="15" step="1">
           </div>
-          <div id="confusionStats" class="hidden" style="font-size:10.5px;color:var(--dim);margin-top:6px;"></div>
+          <div id="confusionStats" class="hidden"></div>
         </div>
 
-        <div class="slider-row hidden" id="rowCongestion" style="margin-top:12px;">
+        <div class="slider-row hidden" id="rowCongestion">
           <div class="top"><span>Force de congestion (faster-is-slower)</span><span id="vCongestion"></span></div>
           <input type="range" id="congestion" min="0" max="60" value="12" step="1">
         </div>
 
-        <div class="slider-row hidden" id="rowAntCapacity" style="margin-top:12px;">
+        <div class="slider-row hidden" id="rowAntCapacity">
           <div class="top"><span>Capacité de charge (ouvrières)</span><span id="vAntCapacity"></span></div>
           <input type="range" id="antCapacitySlider" min="5" max="80" value="26" step="1">
         </div>
@@ -495,109 +286,100 @@
           <input type="range" id="pheromonePersistenceSlider" min="20" max="300" value="100" step="10">
         </div>
 
-        <button class="act-btn" id="resetSlidersBtn" style="width:100%;margin-top:6px;">↺ Réinitialiser les curseurs</button>
+        <button class="act-btn wide" id="resetSlidersBtn" >Réinitialiser les curseurs</button>
       </div>
     </div>
 
-    <div class="collapsible collapsed" id="legendHeider">
-      <button class="collapse-header" data-collapse="legendHeider">
-        <span class="label">L'expérience originale (1944)</span>
-        <span class="chev">▾</span>
+    <div class="collapsible" id="configCollapse">
+      <button class="collapse-header" data-collapse="configCollapse">
+        <span class="label">Configuration</span>
+        <span class="chev"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg></span>
       </button>
       <div class="collapse-body">
-        <div class="legend">
-          Fritz Heider et Marianne Simmel ont montré à des observateurs un court film où un grand triangle, un petit triangle et un cercle se déplaçaient simplement autour d'un rectangle ouvert. Sans qu'on leur dise quoi que ce soit, les observateurs ont spontanément raconté une histoire : "le grand triangle est méchant, il embête le petit cercle", "le cercle a peur et se réfugie"... alors qu'il ne s'agit que de formes géométriques sans intention réelle.<br><br>
-          Ce scénario recrée ce dispositif à l'identique : les formes ci-dessous n'ont ni peur ni intention — seuls des mouvements simples de poursuite, de fuite et d'interposition suffisent à déclencher cette attribution chez toi, l'observateur.
+        <div class="block">
+          <span class="label">Affichage</span>
+          <label class="toggle-row">
+            <input type="checkbox" id="showPopCounter" checked>
+            <span>Effectifs en direct dans la barre</span>
+          </label>
+          <label class="toggle-row">
+            <input type="checkbox" id="showNarration" checked>
+            <span>Sous-titres : ce qu’on croit voir, ce que fait la règle</span>
+          </label>
         </div>
-      </div>
-    </div>
 
-    <div class="collapsible collapsed" id="legendHeiderTypes">
-      <button class="collapse-header" data-collapse="legendHeiderTypes">
-        <span class="label">Légende</span>
-        <span class="chev">▾</span>
-      </button>
-      <div class="collapse-body">
-        <div class="legend">
-          <b>Chasseur</b> — poursuit et bouscule.<br>
-          <b>Fugitif</b> — fuit en priorité absolue, puis cherche le refuge s'il est en sécurité.<br>
-          <b>Gardien</b> — s'interpose, repousse le chasseur.<br>
-          <b>Errant</b> — dérive, indifférent au but.<br>
-          <b>Refuge / Obstacle</b> — infranchissable ou visé.<br>
-          <b style="color:var(--urgence)">Effet Looming</b> — réponse motrice automatique de survie si la menace franchit un seuil critique (renforce la lecture "il a peur" pour l'observateur).
+        <div class="block">
+          <span class="label">Bords de l'écran</span>
+          <div class="types">
+            <button class="type-btn boundary-btn active" data-boundary="bounce">Rebond</button>
+            <button class="type-btn boundary-btn" data-boundary="perceive">Perçu comme obstacle</button>
+            <button class="type-btn boundary-btn" data-boundary="wrap">Sans limite (torique)</button>
+          </div>
         </div>
-      </div>
-    </div>
 
-    <div class="collapsible collapsed hidden" id="legendAnts">
-      <button class="collapse-header" data-collapse="legendAnts">
-        <span class="label">Légende</span>
-        <span class="chev">▾</span>
-      </button>
-      <div class="collapse-body">
-        <div class="legend">
-          <b>Ouvrière</b> — cherche la nourriture au hasard ou en suivant la piste de phéromone, revient au nid en ligne directe une fois chargée, en déposant sa propre piste.<br>
-          <b>Éclaireuse</b> — explore sans jamais suivre les pistes existantes ; si elle trouve de la nourriture, elle marque un chemin de retour plus fort pour recruter les ouvrières.<br>
-          <b>Soldat</b> — patrouille près du nid ; poursuit et neutralise tout intrus détecté.<br>
-          <b>Intrus</b> — traque les ouvrières et éclaireuses isolées ; les élimine s'il les rattrape avant un soldat.<br>
-          <b>Reine</b> — immobile, pond de nouvelles ouvrières tant que la colonie n'est pas au maximum ; sa vitesse de ponte augmente avec le nombre de nourrices à proximité.<br>
-          <b>Nourrice</b> — reste près du nid, ne butine jamais, accélère la ponte de la reine.<br>
-          <b>Fossoyeuse</b> — récupère les cadavres au sol et les évacue vers la décharge (cercle en pointillés).<br>
-          <b style="color:#7a7460">✕ grise</b> — cadavre en attente d'évacuation ; disparaît seul après 20s si personne ne s'en occupe.<br>
-          <b>Nourriture</b> — se vide à mesure que les ouvrières la récoltent.<br>
-          <b style="color:#78c46e">Piste verte</b> — phéromone de retour (recrutement), effectivement suivie par les autres ouvrières.<br>
-          <b style="color:#e8965c">Piste orange</b> — phéromone de recherche ; une fourmi chargée la suit au retour pour retracer le chemin réellement praticable, en complément de sa boussole interne.<br>
-          <b style="color:#5fc4e8">Anneau bleu</b> — cette fourmi vient de détecter et de suivre la piste de retour d'une autre.
+        <div class="block" id="behaviorGroupHeider">
+          <span class="label">Comportement</span>
+          <label class="toggle-row">
+            <input type="checkbox" id="loomingMode" checked>
+            <span class="k-panic">Effet Looming (Sursaut d'urgence)</span>
+          </label>
         </div>
-      </div>
-    </div>
 
-    <div class="collapsible collapsed hidden" id="legendPoisson">
-      <button class="collapse-header" data-collapse="legendPoisson">
-        <span class="label">Légende</span>
-        <span class="chev">▾</span>
-      </button>
-      <div class="collapse-body">
-        <div class="legend">
-          <b>Poisson</b> — s'aligne, se rapproche et s'écarte de ses voisins selon les 3 curseurs de cohésion/alignement/séparation (Boids). Fuit un prédateur détecté, priorité absolue.<br>
-          <b>Prédateur</b> — poursuit le poisson le plus proche à portée de perception, exactement comme le chasseur de Heider-Simmel (même mécanisme générique, autre habillage).<br>
-          <b style="color:var(--urgence)">Effet Looming</b> — réponse de fuite automatique si le prédateur franchit le seuil critique.<br>
-          <b>Effet de confusion</b> — avec la Prédation par contact activée, la capture n'est plus automatique : plus le poisson ciblé a de voisins proches, plus il a de chances d'échapper à l'attaque. La prédation de bordure (poissons en périphérie plus souvent capturés) en découle naturellement, mesurée en bas à gauche.<br>
-          Le mécanisme de poursuite/fuite est le même que chasseur/fugitif de Heider-Simmel (même primitive générique, autre habillage), mais Prédation par contact et Dynamique de population (faim/naissance) sont exclusifs à ce scénario — ils n'ont pas leur place dans une expérience de perception pure.
+        <div class="block hidden" id="ecologyGroupPoisson">
+          <span class="label">Écologie proie-prédateur</span>
+          <label class="toggle-row">
+            <input type="checkbox" id="predationMode">
+            <span>Prédation par contact (le prédateur mange le poisson)</span>
+          </label>
+          <label class="toggle-row">
+            <input type="checkbox" id="popDynamicsMode">
+            <span>Dynamique de population (faim / mort / naissance)</span>
+          </label>
+          <label class="toggle-row hidden" id="rowNoLimit">
+            <input type="checkbox" id="noCapacityLimit">
+            <span>Pas de limite (croissance non bornée)</span>
+          </label>
         </div>
-      </div>
-    </div>
 
-    <div class="collapsible collapsed hidden" id="legendFoule">
-      <button class="collapse-header" data-collapse="legendFoule">
-        <span class="label">Légende</span>
-        <span class="chev">▾</span>
-      </button>
-      <div class="collapse-body">
-        <div class="legend">
-          <b>Piéton</b> — cherche en permanence la sortie la plus proche, s'aligne partiellement sur ses voisins (effet de harde), et ralentit quand il est tassé (congestion).<br>
-          <b>Sortie</b> — objectif recherché par tous les piétons ; par défaut, un piéton qui l'atteint est évacué (disparaît). Désactivable dans Configuration pour en faire un simple point de rassemblement où les piétons s'accumulent sans disparaître.<br>
-          <b style="color:var(--urgence)">Alarme</b> — déclenche la panique (Looming) chez tout piéton à proximité, qui fuit tout en continuant de viser une sortie.<br>
-          <b>Congestion</b> — plus les piétons sont tassés localement, plus ils ralentissent : c'est ce mécanisme qui crée l'embouteillage paradoxal à la sortie, pas la panique elle-même. Monte le curseur pour l'exagérer, descends-le à zéro pour t'en convaincre par contraste.
+        <div class="block hidden" id="behaviorGroupAnts">
+          <span class="label">Affichage</span>
+          <label class="toggle-row">
+            <input type="checkbox" id="showPherReturn" checked>
+            <span class="k-return">Piste de retour (recrutement)</span>
+          </label>
+          <label class="toggle-row">
+            <input type="checkbox" id="showPherSearch" checked>
+            <span class="k-search">Piste de recherche (exploration)</span>
+          </label>
         </div>
+
+        <div class="hidden" id="antGrowthGroup">
+          <span class="label">Croissance de la colonie</span>
+          <label class="toggle-row">
+            <input type="checkbox" id="antNoCapacityLimit">
+            <span>Pas de limite (croissance non bornée)</span>
+          </label>
+        </div>
+
+        <div class="hidden" id="crowdGroup">
+          <span class="label">Comportement de la sortie</span>
+          <label class="toggle-row">
+            <input type="checkbox" id="exitRemovesAgents" checked>
+            <span>Sortie = évacuation (sinon point de rassemblement)</span>
+          </label>
+        </div>
+
+        <button class="act-btn wide" id="resetConfigBtn" >Réinitialiser la configuration</button>
       </div>
     </div>
 
-    <div class="collapsible collapsed" id="scienceCollapse">
-      <button class="collapse-header" data-collapse="scienceCollapse">
-        <span class="label">Fondement scientifique de la configuration actuelle</span>
-        <span class="chev">▾</span>
-      </button>
-      <div class="collapse-body">
-        <div id="primitiveBadges" class="primitive-badges"></div>
-      </div>
+    <button class="act-btn wide" id="clearBtn">Vider la scène</button>
     </div>
-
-    <div class="group">
-      <span class="label">Statistiques (effectifs dans le temps)</span>
+    <div id="tabMeasure" role="tabpanel" class="hidden">
+      <span class="label">Effectifs, 90 dernières secondes</span>
       <div id="statsChart"></div>
     </div>
-  </div>
+  </aside>
 </div>
 
 <script type="module" src="/src/main.ts"></script>

@@ -1,12 +1,11 @@
-import type { AgentTypeDef } from '../core/types';
+import { figureIcon } from '../render/sprites';
+import type { AgentTypeDef, ScenarioId } from '../core/types';
 
-// Construction du HTML des boutons de type d'agent (tranche 11 du plan de
-// migration) — la partie sans état ; le câblage des clics reste dans main.ts,
-// puisqu'il réassigne selectedType/placeCount/mode, partagés avec le reste de
-// l'appli (canvasInput lit ces mêmes variables pour savoir quoi placer).
-export function buildTypeButtonsHtml(TYPES: Record<string, AgentTypeDef>): string {
-  const keys = Object.keys(TYPES);
-  return keys.map((k, i) =>
-    `<button class="type-btn${i === 0 ? ' active' : ''}" data-type="${k}"><span class="dot" style="background:${TYPES[k].color}"></span><span class="type-btn-label">${TYPES[k].label}</span><span class="type-btn-count"></span></button>`,
+// Un bouton par type d'agent : sa silhouette telle qu'en scène, son nom et son effectif en
+// direct (rempli par updatePopCounter dans main.ts). Le câblage des clics reste dans main.ts,
+// qui possède selectedType et mode.
+export function buildTypeButtonsHtml(scenario: ScenarioId, TYPES: Record<string, AgentTypeDef>): string {
+  return Object.keys(TYPES).map((k) =>
+    `<button class="type-btn" data-type="${k}" aria-label="Placer : ${TYPES[k].label}"><img src="${figureIcon(scenario, k, TYPES[k])}" alt="" width="34" height="34"><b class="type-btn-count" data-count-for="${k}"></b><span>${TYPES[k].label}</span></button>`,
   ).join('');
 }

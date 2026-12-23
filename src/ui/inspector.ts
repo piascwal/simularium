@@ -23,7 +23,7 @@ export function buildInspectorContent(
     `<div>Position <b>${Math.round(agent.x)}, ${Math.round(agent.y)}</b></div>`,
     `<div>Cap <b>${deg}°</b></div>`,
     `<div>Vitesse <b>${((agent._lastSpeed as number) || 0).toFixed(1)}</b> u/s</div>`,
-    `<div>Comportement actif <b>${agent._lastHasDesire ? 'oui' : 'non'}</b></div>`,
+    `<div>Poursuit un but <b>${agent._lastHasDesire ? 'oui' : 'non'}</b></div>`,
   ];
   if (agent.type === 'fugitif' || agent.type === 'poisson') {
     lines.push(`<div>Panique (Looming) <b>${agent.isPanicking ? 'oui' : 'non'}</b></div>`);
@@ -46,6 +46,6 @@ export function buildInspectorContent(
   if (agent.type === 'ouvriere' || agent.type === 'eclaireuse') {
     lines.push(`<div>Charge nourriture <b>${agent._carryingFood ? 'oui' : 'non'}</b></div>`);
   }
-  lines.push('<div style="margin-top:4px; color:var(--dim);">🟡 vitesse réelle · 🔵 direction désirée</div>');
+  lines.push('<div class="insp-key"><i class="k-real"></i>va par là <i class="k-want"></i>voudrait aller</div>');
   return { title: meta.label, bodyHtml: lines.join('') };
 }

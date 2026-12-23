@@ -13,7 +13,7 @@ import { SCENARIO_TYPES, SCENARIO_SLIDER_DEFAULTS } from './core/scenarios';
 import { PRIMITIVES, statusMeta } from './core/primitives';
 import { createAgent, ageCorpses as ageCorpsesCore, getMidden as getMiddenCore } from './core/agent';
 import { updateAgents as updateAgentsCore } from './core/simulate';
-import { drawShape as drawShapeCore, render as renderCore } from './render/draw';
+import { render as renderCore } from './render/draw';
 import { updateWorldSize as updateWorldSizeCore, resize as resizeCore } from './ui/resize';
 import { pointerWorldPos as pointerWorldPosCore, findAgentNear as findAgentNearCore, eraseAt as eraseAtCore } from './ui/canvasInput';
 import { buildInspectorContent as buildInspectorContentCore } from './ui/inspector';
@@ -22,6 +22,9 @@ import { applyScenarioVisibility as applyScenarioVisibilityCore, guardRangeFromS
 import { buildTypeButtonsHtml as buildTypeButtonsHtmlCore } from './ui/toolbar';
 import { applyScenarioSliderDefaults as applyScenarioSliderDefaultsCore } from './ui/sliders';
 import { createLoopState as createLoopStateCore, createLoop as createLoopCore } from './ui/loop';
+import { createHome } from './ui/home';
+import { narrate } from './ui/narration';
+import { THEMES } from './render/themes';
 import { resolveShortcut } from './ui/shortcuts';
 import { computeQuickMenuPosition } from './ui/quickMenu';
 import type { Agent, FoodSource, Exit, Alarm, Corpse, Door } from './core/agent';
@@ -53,7 +56,9 @@ function byId<T extends HTMLElement = HTMLElement>(id: string): T {
     resizeCore(size, canvas, ctx, recomputeNestFieldForCurrentState);
     W = size.W; H = size.H; DPR = size.DPR; worldW = size.worldW; worldH = size.worldH;
   }
-  window.addEventListener('resize', resize);
+  // La scène change de taille avec la fenêtre mais aussi avec la barre (une ou deux rangées selon
+  // la largeur) : on observe donc le canvas lui-même.
+  new ResizeObserver(()=>{ if(canvas.clientWidth!==W || canvas.clientHeight!==H) resize(); }).observe(canvas);
 
   // ---------- Grille de Conway ----------
   // initGrid / gidx / stepConway / disturbGridAt : voir core/grid/conway.ts
@@ -156,8 +161,8 @@ function byId<T extends HTMLElement = HTMLElement>(id: string): T {
       const p = PRIMITIVES[id];
       const sm = statusMeta(p.status);
       const refLine = p.ref ? `<div class="prim-ref">${p.ref}</div>` : `<div class="prim-ref prim-ref-none">Aucune référence \u2014 artefact d\u2019ingénierie assumé</div>`;
-      return `<div class="prim-badge">
-        <div class="prim-head"><span class="prim-dot" style="background:${sm.dot}"></span><span class="prim-label">${p.label}</span><span class="prim-status">${sm.word}</span></div>
+      return `<div class="prim-badge prim-${p.status}">
+        <div class="prim-head"><span class="prim-dot"></span><span class="prim-label">${p.label}</span><span class="prim-status">${sm.word}</span></div>
         <div class="prim-desc">${p.desc}</div>
         ${refLine}
       </div>`;
@@ -200,8 +205,9 @@ function byId<T extends HTMLElement = HTMLElement>(id: string): T {
   // plan de migration) : lecture seule vis-à-vis de l'état, donc pas de réécriture
   // nécessaire en sortie, juste un objet de paramètres en entrée.
   function render(){
+    if(homeOpen) return; // l'accueil recouvre tout, inutile de dessiner dessous
     renderCore(ctx, {
-      W, H, zoneScale, worldW, worldH, t, scenario, TYPES, agents,
+      W, H, DPR, zoneScale, worldW, worldH, t, scenario, TYPES, agents,
       obstacles, doors, food, exits, alarms, corpses, refuge,
       showPherSearch, showPherReturn, selectedTrail, selectedAgentId,
     });
@@ -220,7 +226,11 @@ function byId<T extends HTMLElement = HTMLElement>(id: string): T {
   // ---------- UI ----------
   let selectedType = 'chasseur';
   let placeCount = 1;
-  let mode: 'place' | 'inspect' | 'refuge' | 'food' | 'exit' | 'alarm' | 'obstacle' | 'erase' | 'porte' = 'place';
+  // On arrive en spectateur : toucher la scène observe, et n'ajoute un agent qu'après avoir
+  // choisi quoi poser dans la barre.
+  type Mode = 'place' | 'inspect' | 'refuge' | 'food' | 'exit' | 'alarm' | 'obstacle' | 'erase' | 'porte';
+  let mode = 'inspect' as Mode;
+  let homeOpen = true;
   let loomingMode = true;
   let predationMode = false;
   let popDynamicsMode = false;
@@ -335,9 +345,9 @@ function byId<T extends HTMLElement = HTMLElement>(id: string): T {
   const SPEED_STEPS = [1,2,3,4];
   // Synchronise les deux affichages de la vitesse (bouton du panneau + menu rapide mobile).
   function updateSpeedBtnText(){
-    const i = SPEED_STEPS.indexOf(loopState.simSpeedMultiplier);
-    const arrows = '⏩'.repeat(i+1);
-    byId('speedCycleBtn').textContent = `${arrows} Vitesse ×${loopState.simSpeedMultiplier}`;
+    byId('speedCycleBtn').textContent = `×${loopState.simSpeedMultiplier}`;
+    byId('speedCycleBtn').setAttribute('aria-label', `Vitesse ×${loopState.simSpeedMultiplier}`);
+    byId('speedCycleBtn').classList.toggle('active', loopState.simSpeedMultiplier>1);
     byId('qmSpeed').textContent = `×${loopState.simSpeedMultiplier}`;
   }
   // direction=1 : bouton dans le panneau (cycle) et menu rapide ; aussi réutilisé par les
@@ -350,22 +360,29 @@ function byId<T extends HTMLElement = HTMLElement>(id: string): T {
   }
   byId('speedCycleBtn').addEventListener('click', ()=> cycleSpeed(1));
   byId<HTMLInputElement>('showPopCounter').addEventListener('change', function(){
-    byId('popCounter').classList.toggle('hidden', !this.checked);
+    document.body.classList.toggle('no-counts', !this.checked);
+  });
+  byId<HTMLInputElement>('showNarration').addEventListener('change', function(){
+    byId('narration').classList.toggle('hidden', !this.checked);
   });
 
-  const HINT_TEXTS = {
-    place: 'Touche la scène pour placer le type sélectionné, ou touche un agent pour l\u2019inspecter.',
-    inspect: 'Touche un agent pour l\u2019inspecter, touche le vide pour désélectionner.',
-    obstacle: 'Touche ou glisse pour tracer un obstacle.',
-    refuge: 'Touche pour placer un refuge.',
-    food: 'Touche pour placer une source de nourriture.',
-    exit: 'Touche pour placer une sortie.',
-    alarm: 'Touche pour placer une alarme.',
-    erase: 'Touche ou glisse pour effacer un agent, un obstacle, une porte ou de la nourriture.',
-    porte: 'Touche ou glisse pour tracer une porte (fermée par défaut, s’ouvre au passage du fugitif).'
+  const HINT_TEXTS: Record<Mode, string> = {
+    inspect: '',
+    place: 'Touche la scène pour poser',
+    obstacle: 'Glisse pour tracer un mur',
+    porte: 'Glisse pour tracer une porte. Elle s’ouvre au fugitif.',
+    refuge: 'Touche la scène pour y mettre le refuge',
+    food: 'Touche la scène pour y mettre de la nourriture',
+    exit: 'Touche la scène pour ajouter une sortie',
+    alarm: 'Touche la scène pour déclencher une alarme',
+    erase: 'Touche ou glisse pour effacer',
   };
+  // Bandeau contextuel : il n'existe que lorsqu'un outil est en main, avec ses seuls réglages.
   function updateHintText(){
-    byId('hint').textContent = HINT_TEXTS[mode] || HINT_TEXTS.place;
+    byId('hint').textContent = mode==='place' ? `${HINT_TEXTS.place} : ${TYPES[selectedType].label}` : HINT_TEXTS[mode];
+    byId('placeBar').classList.toggle('hidden', mode==='inspect');
+    byId('countRow').classList.toggle('hidden', mode!=='place');
+    document.body.classList.toggle('placing', mode!=='inspect');
   }
 
   // Source unique de vérité pour tous les états "actif" liés au mode courant (outils ET type
@@ -390,7 +407,7 @@ function byId<T extends HTMLElement = HTMLElement>(id: string): T {
   }
 
   function toggleInspectMode(){
-    mode = (mode==='inspect') ? 'place' : 'inspect';
+    mode = 'inspect';
     updateToolActiveStates();
     updateHintText();
   }
@@ -400,29 +417,32 @@ function byId<T extends HTMLElement = HTMLElement>(id: string): T {
     mode = 'place'; updateToolActiveStates(); updateHintText();
   }
 
+  function setPlaceCount(n: number){
+    placeCount = n;
+    document.querySelectorAll<HTMLElement>('#countRow button').forEach(b=> b.classList.toggle('active', Number(b.dataset.count)===n));
+  }
+  document.querySelectorAll<HTMLElement>('#countRow button').forEach(b=>{
+    b.addEventListener('click', ()=> setPlaceCount(+b.dataset.count!));
+  });
+
   // Construction du HTML des boutons : voir ui/toolbar.ts
+  let countEls: HTMLElement[] = [];
   function renderTypeButtons(){
     const container = byId('typesContainer');
-    container.innerHTML = buildTypeButtonsHtmlCore(TYPES);
+    container.innerHTML = buildTypeButtonsHtmlCore(scenario, TYPES);
+    countEls = [...container.querySelectorAll<HTMLElement>('.type-btn-count')];
     selectedType = Object.keys(TYPES)[0];
-    placeCount = 1;
-    container.querySelectorAll('.type-btn').forEach((btnEl)=>{
-      const btn = btnEl as HTMLElement;
+    setPlaceCount(1);
+    container.querySelectorAll<HTMLElement>('.type-btn').forEach((btn)=>{
       btn.addEventListener('click', ()=>{
-        if(selectedType===btn.dataset.type){
-          // Reclic sur le même type déjà sélectionné : fait cycler le nombre placé par clic.
-          const steps=[1,5,10];
-          placeCount = steps[(steps.indexOf(placeCount)+1) % steps.length];
-        } else {
-          // Changement de type : on repart toujours de ×1, pour éviter d'en placer trop par erreur.
-          placeCount = 1;
+        const type = btn.dataset.type as string;
+        // Retoucher l'outil en main le repose, comme pour tous les autres outils.
+        if(mode==='place' && selectedType===type){ mode = 'inspect'; }
+        else {
+          if(selectedType!==type) setPlaceCount(1); // évite d'en poser dix par erreur en changeant de type
+          selectedType = type; mode = 'place';
         }
-        container.querySelectorAll('.type-btn').forEach((bEl)=>{
-          (bEl.querySelector('.type-btn-count') as HTMLElement).textContent = '';
-        });
-        (btn.querySelector('.type-btn-count') as HTMLElement).textContent = placeCount>1 ? `×${placeCount}` : '';
-        selectedType = btn.dataset.type as string;
-        mode = 'place'; updateToolActiveStates(); updateHintText();
+        updateToolActiveStates(); updateHintText();
       });
     });
   }
@@ -432,7 +452,8 @@ function byId<T extends HTMLElement = HTMLElement>(id: string): T {
       addAgent('chasseur', worldW*0.25, worldH*0.3);
       addAgent('fugitif', worldW*0.65, worldH*0.65);
       addAgent('gardien', worldW*0.5, worldH*0.5);
-      refuge = {x: worldW*0.85, y: worldH*0.15, r:55};
+      // Entier à l'écran, et sous les boutons du haut.
+      refuge = {x: Math.min(worldW*0.85, worldW-71), y: Math.max(worldH*0.15, 55+70*zoneScale), r:55};
     } else if(scenario==='poisson'){
       for(let i=0;i<14;i++){
         addAgent('poisson', worldW*0.5+(rand()-0.5)*220, worldH*0.5+(rand()-0.5)*220);
@@ -470,11 +491,14 @@ function byId<T extends HTMLElement = HTMLElement>(id: string): T {
   function switchScenario(name: ScenarioId){
     scenario = name;
     TYPES = SCENARIO_TYPES[scenario];
+    document.body.dataset.scene = scenario;
     reset();
+    hideUndo();
+    frameWorld();
     initPheromoneGrid(worldW, worldH);
     renderTypeButtons();
     applyScenarioVisibility();
-    mode = 'place'; updateToolActiveStates(); updateHintText();
+    mode = 'inspect'; updateToolActiveStates(); updateHintText();
     setupDefaultPopulation();
     recomputeNestFieldForCurrentState();
     applyScenarioSliderDefaults();
@@ -491,21 +515,46 @@ function byId<T extends HTMLElement = HTMLElement>(id: string): T {
 
     const scenarioLabels = {heider:'Heider-Simmel', ants:'Colonie de fourmis', poisson:'Banc de poissons', foule:'Foule humaine'};
     byId('currentScenarioLabel').textContent = scenarioLabels[scenario];
-    byId('scenarioScreen').classList.add('hidden');
     byId('closeScenarioScreen').classList.remove('hidden');
+    closeHome();
+    // La scène joue dès l'entrée : une scène figée sans explication passait pour une panne.
+    setRunning(!window.matchMedia('(prefers-reduced-motion: reduce)').matches);
     showFirstRunHintIfNeeded();
   }
 
-  document.querySelectorAll('.scenario-card').forEach((btnEl)=>{
-    const btn = btnEl as HTMLElement;
+  // Cadrage d'ouverture : même surface de monde quel que soit l'écran (voir worldSpan), pour que
+  // les agents gardent une taille lisible sur grand écran. Le curseur reste libre ensuite.
+  function frameWorld(){
+    const el = byId<HTMLInputElement>('zone');
+    const pct = THEMES[scenario].worldSpan / Math.sqrt(Math.max(1, W*H)) * 100;
+    el.value = String(Math.max(50, Math.min(100, Math.round(pct/5)*5)));
+    zoneScale = (+el.value)/100;
+    updateWorldSize(); syncLabels();
+  }
+
+  // ---------- Accueil ----------
+  const home = createHome(byId('scenarioScreen'));
+  let resumeAfterHome = false;
+  function openHome(){
+    resumeAfterHome = loopState.running;
+    setRunning(false);
+    setPanelOpen(false);
+    homeOpen = true;
+    byId('scenarioScreen').classList.remove('hidden');
+    byId('app').inert = true;
+    home.start();
+  }
+  function closeHome(){
+    homeOpen = false;
+    byId('scenarioScreen').classList.add('hidden');
+    byId('app').inert = false;
+    home.stop();
+  }
+  document.querySelectorAll<HTMLElement>('.scenario-card').forEach((btn)=>{
     btn.addEventListener('click', ()=> switchScenario(btn.dataset.scenario as ScenarioId));
   });
-  byId('openScenarioScreen').addEventListener('click', ()=>{
-    byId('scenarioScreen').classList.remove('hidden');
-  });
-  byId('closeScenarioScreen').addEventListener('click', ()=>{
-    byId('scenarioScreen').classList.add('hidden');
-  });
+  byId('openScenarioScreen').addEventListener('click', openHome);
+  byId('closeScenarioScreen').addEventListener('click', ()=>{ closeHome(); setRunning(resumeAfterHome); });
 
   document.querySelectorAll('.boundary-btn').forEach((btnEl)=>{
     const btn = btnEl as HTMLElement;
@@ -517,29 +566,29 @@ function byId<T extends HTMLElement = HTMLElement>(id: string): T {
   });
 
   byId('refugeBtn').addEventListener('click', function(){
-    mode = (mode==='refuge') ? 'place' : 'refuge'; updateToolActiveStates(); updateHintText();
+    mode = (mode==='refuge') ? 'inspect' : 'refuge'; updateToolActiveStates(); updateHintText();
   });
   byId('exitBtn').addEventListener('click', function(){
-    mode = (mode==='exit') ? 'place' : 'exit'; updateToolActiveStates(); updateHintText();
+    mode = (mode==='exit') ? 'inspect' : 'exit'; updateToolActiveStates(); updateHintText();
   });
   byId('alarmBtn').addEventListener('click', function(){
-    mode = (mode==='alarm') ? 'place' : 'alarm'; updateToolActiveStates(); updateHintText();
+    mode = (mode==='alarm') ? 'inspect' : 'alarm'; updateToolActiveStates(); updateHintText();
   });
   byId('foodBtn').addEventListener('click', function(){
-    mode = (mode==='food') ? 'place' : 'food'; updateToolActiveStates(); updateHintText();
+    mode = (mode==='food') ? 'inspect' : 'food'; updateToolActiveStates(); updateHintText();
   });
   byId('obstacleBtn').addEventListener('click', function(){
-    mode = (mode==='obstacle') ? 'place' : 'obstacle'; updateToolActiveStates(); updateHintText();
+    mode = (mode==='obstacle') ? 'inspect' : 'obstacle'; updateToolActiveStates(); updateHintText();
   });
   byId<HTMLInputElement>('thickness').addEventListener('input', function(){
     obstacleThickness = +this.value;
     byId('vThickness').textContent = this.value + 'px';
   });
   byId('eraseBtn').addEventListener('click', function(){
-    mode = (mode==='erase') ? 'place' : 'erase'; updateToolActiveStates(); updateHintText();
+    mode = (mode==='erase') ? 'inspect' : 'erase'; updateToolActiveStates(); updateHintText();
   });
   byId('porteBtn').addEventListener('click', function(){
-    mode = (mode==='porte') ? 'place' : 'porte'; updateToolActiveStates(); updateHintText();
+    mode = (mode==='porte') ? 'inspect' : 'porte'; updateToolActiveStates(); updateHintText();
   });
 
   let isDrawing = false;
@@ -583,13 +632,35 @@ function byId<T extends HTMLElement = HTMLElement>(id: string): T {
 
   // Logique de comptage/mise en forme : voir ui/stats.ts. Ne reste ici que la mise
   // à jour DOM.
+  let lastPopHtml = '';
+  // Une phrase reste affichée le temps d'être lue, même si l'état a déjà changé dessous ; la ligne
+  // de règle, elle, suit ses chiffres tant que la phrase est la même.
+  const NARRATION_HOLD_MS = 1800;
+  let narrationSince = 0;
+  function updateNarration(){
+    if(homeOpen) return;
+    const next = narrate({ scenario, agents, panicRadius: +byId<HTMLInputElement>('panicRadius').value, corpses: corpses.length })
+      ?? { seen: '', rule: '' };
+    const seenEl = byId('narrSeen'), ruleEl = byId('narrRule');
+    const now = performance.now();
+    if(next.seen===seenEl.textContent && now-narrationSince < 600) return;
+    if(next.seen!==seenEl.textContent && now-narrationSince < NARRATION_HOLD_MS) return;
+    narrationSince = now;
+    seenEl.textContent = next.seen; ruleEl.textContent = next.rule;
+  }
   function updatePopCounter(){
     const content = buildPopCounterContentCore({
       agents, TYPES, popDynamicsMode, scenario, totalBirths,
       noCapacityLimit, carryingCapacity, exitRemovesAgents, totalEvacuated,
       predationMode, edgeCaptures, interiorCaptures,
     });
-    byId('popCounter').innerHTML = content.popCounterHtml;
+    for(const el of countEls){
+      const n = String(content.counts[el.dataset.countFor!] || 0);
+      if(el.textContent!==n) el.textContent = n;
+    }
+    // Écrit seulement ce qui change : cette fonction tourne à chaque image.
+    if(content.popCounterHtml!==lastPopHtml){ lastPopHtml = content.popCounterHtml; byId('popCounter').innerHTML = lastPopHtml; }
+    updateNarration();
     if(content.confusionStatsHtml!==null){
       byId('confusionStats').innerHTML = content.confusionStatsHtml;
     }
@@ -643,8 +714,8 @@ function byId<T extends HTMLElement = HTMLElement>(id: string): T {
     } catch { return; }
     const isTouch = window.matchMedia('(pointer: coarse)').matches;
     firstRunHintEl.textContent = isTouch
-      ? 'Astuce : appui long sur la scène → menu rapide (lecture, vitesse, inspection).'
-      : 'Astuce : espace (lecture/pause), +/- (vitesse), i (inspection), m (menu).';
+      ? 'Appui long sur la scène : lecture, vitesse et observation sous le doigt.'
+      : 'Espace : pause. + et − : vitesse. M : réglages. Échap : reposer l’outil.';
     firstRunHintEl.classList.add('show');
     firstRunHintDismissTimer = setTimeout(dismissFirstRunHint, 5000);
   }
@@ -766,6 +837,7 @@ function byId<T extends HTMLElement = HTMLElement>(id: string): T {
   });
 
   window.addEventListener('keydown', (e)=>{
+    if(homeOpen) return;
     const activeTag = document.activeElement ? document.activeElement.tagName : '';
     const action = resolveShortcut(e.key, activeTag);
     if(!action) return;
@@ -775,25 +847,34 @@ function byId<T extends HTMLElement = HTMLElement>(id: string): T {
       case 'speedUp': cycleSpeed(1); break;
       case 'speedDown': cycleSpeed(-1); break;
       case 'toggleInspect': toggleInspectMode(); break;
-      case 'backToPlace': backToPlaceMode(); closeQuickMenu(); break;
-      case 'toggleMenu': panelEl.classList.toggle('open'); break;
+      case 'backToPlace': toggleInspectMode(); closeQuickMenu(); setPanelOpen(false); break;
+      case 'toggleMenu': setPanelOpen(!panelEl.classList.contains('open')); break;
     }
     e.preventDefault();
   });
 
   const panelEl = byId('panel');
-  byId('dragHandle').addEventListener('click', ()=>{ panelEl.classList.toggle('open'); });
-  byId('burgerBtn').addEventListener('click', ()=>{ panelEl.classList.toggle('open'); });
-
-  // Cale le header sticky des collapses exactement sous la poignée "Menu", quelle que soit sa
-  // hauteur réelle (police, densité d'écran...) — évite tout interstice où le contenu défilerait.
-  function updateStickyOffset(){
-    const el = byId('dragHandle');
-    const marginBottom = parseFloat(getComputedStyle(el).marginBottom) || 0;
-    document.documentElement.style.setProperty('--drag-handle-h', (el.offsetHeight + marginBottom)+'px');
+  // Le panneau s'arrête au-dessus de la barre sur grand écran : lecture et outils restent à portée
+  // pendant qu'on règle un curseur.
+  new ResizeObserver(()=> document.documentElement.style.setProperty('--dock-h', byId('dock').offsetHeight+'px')).observe(byId('dock'));
+  function setPanelOpen(open: boolean){
+    panelEl.classList.toggle('open', open);
+    panelEl.inert = !open; // fermé = hors écran : ses réglages ne doivent pas capter le focus
+    document.body.classList.toggle('panel-open', open);
+    byId('burgerBtn').setAttribute('aria-expanded', String(open));
   }
-  updateStickyOffset();
-  window.addEventListener('resize', updateStickyOffset);
+  byId('burgerBtn').addEventListener('click', ()=> setPanelOpen(!panelEl.classList.contains('open')));
+  byId('closePanel').addEventListener('click', ()=> setPanelOpen(false));
+  const tabs = [...document.querySelectorAll<HTMLElement>('#dragHandle [data-tab]')];
+  for(const tab of tabs){
+    tab.addEventListener('click', ()=>{
+      for(const other of tabs){
+        other.setAttribute('aria-selected', String(other===tab));
+        byId(other.dataset.tab!).classList.toggle('hidden', other!==tab);
+      }
+      panelEl.scrollTop = 0;
+    });
+  }
 
   // Geste mobile : une fois remonté tout en haut du menu, un glissement supplémentaire vers le
   // bas (l'overscroll classique en haut d'une liste) referme le menu entier, sans avoir à viser
@@ -807,39 +888,46 @@ function byId<T extends HTMLElement = HTMLElement>(id: string): T {
       if(dragStartY===null) return;
       const dy = e.touches[0].clientY - dragStartY;
       if(panelEl.scrollTop<=0 && dy > 60){
-        panelEl.classList.remove('open');
+        setPanelOpen(false);
         dragStartY = null;
       }
     }, {passive:true});
     panelEl.addEventListener('touchend', ()=>{ dragStartY = null; });
   }
 
-  function toggleRun(){
-    loopState.running = !loopState.running;
+  function setRunning(on: boolean){
+    loopState.running = on;
     const btn = byId('playBtn');
-    btn.textContent = loopState.running ? '⏸ Pause' : '▶ Lancer';
-    btn.classList.toggle('running', loopState.running);
+    btn.querySelector('span')!.textContent = on ? 'Pause' : 'Lancer';
+    btn.setAttribute('aria-label', on ? 'Pause' : 'Lancer');
+    document.body.classList.toggle('running', on);
   }
+  function toggleRun(){ setRunning(!loopState.running); }
   byId('playBtn').addEventListener('click', toggleRun);
-  let clearBtnArmTimer: ReturnType<typeof setTimeout> | undefined;
-  byId('clearBtn').addEventListener('click', function(){
-    if(this.dataset.armed==='1'){
-      clearTimeout(clearBtnArmTimer);
-      this.dataset.armed='0';
-      this.textContent='Vider la scène';
-      this.classList.remove('running');
-      reset();
-      return;
-    }
-    this.dataset.armed='1';
-    this.textContent='Confirmer ?';
-    this.classList.add('running');
-    clearBtnArmTimer = setTimeout(()=>{
-      this.dataset.armed='0';
-      this.textContent='Vider la scène';
-      this.classList.remove('running');
-    }, 3000);
-  });
+
+  // Recommencer / Vider : effet immédiat, mais annulable. reset() remplace les tableaux au lieu
+  // de les vider, donc garder les anciennes références suffit à tout restaurer.
+  let undoRestore: (()=>void) | null = null;
+  let undoTimer: ReturnType<typeof setTimeout> | undefined;
+  function hideUndo(){ clearTimeout(undoTimer); undoRestore = null; byId('undoBar').classList.add('hidden'); }
+  function withUndo(label: string, action: ()=>void){
+    const old = { agents, refuge, obstacles, doors, food, exits, alarms, corpses, edgeCaptures, interiorCaptures, totalBirths, totalEvacuated, statsHistory };
+    action();
+    recomputeNestFieldForCurrentState();
+    undoRestore = ()=>{
+      ({ agents, refuge, obstacles, doors, food, exits, alarms, corpses, edgeCaptures, interiorCaptures, totalBirths, totalEvacuated, statsHistory } = old);
+      deselectAgent(); recomputeNestFieldForCurrentState(); renderStatsChart();
+    };
+    byId('undoText').textContent = label;
+    byId('undoBar').classList.remove('hidden');
+    clearTimeout(undoTimer);
+    undoTimer = setTimeout(hideUndo, 6000);
+  }
+  byId('undoBtn').addEventListener('click', ()=>{ undoRestore?.(); hideUndo(); });
+  byId('restartBtn').addEventListener('click', ()=> withUndo('Scène recommencée', ()=>{
+    reset(); initPheromoneGrid(worldW, worldH); setupDefaultPopulation();
+  }));
+  byId('clearBtn').addEventListener('click', ()=> withUndo('Scène vidée', reset));
 
   // Réinitialisations ciblées : ne touchent qu'à leur propre collapse, jamais aux agents en scène.
   byId<HTMLInputElement>('resetConfigBtn').addEventListener('click', function(){
@@ -931,6 +1019,7 @@ function byId<T extends HTMLElement = HTMLElement>(id: string): T {
   updateConditionalRows();
   applyScenarioVisibility();
   resize();
+  frameWorld();
   renderTypeButtons();
   setupDefaultPopulation();
   recomputeNestFieldForCurrentState();
@@ -938,6 +1027,7 @@ function byId<T extends HTMLElement = HTMLElement>(id: string): T {
   updateHintText();
   updatePopCounter();
   renderStatsChart();
+  openHome();
   requestAnimationFrame(loop);
 })();
 

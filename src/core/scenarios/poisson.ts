@@ -1,8 +1,8 @@
 import type { AgentTypeDef, ScenarioSliderDefaults } from '../types';
 
 export const types: Record<string, AgentTypeDef> = {
-  poisson: { color: '#5fb0e8', shape: 'triangleSmall', radius: 5, label: 'Poisson' },
-  predateur: { color: '#e0523f', shape: 'triangleBig', radius: 8, label: 'Prédateur' },
+  poisson: { color: '#ffd27a', shape: 'triangleSmall', radius: 5, label: 'Poisson' },
+  predateur: { color: '#ff6b4d', shape: 'triangleBig', radius: 8, label: 'Prédateur' },
 };
 
 export const sliderDefaults: ScenarioSliderDefaults = {

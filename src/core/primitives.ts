@@ -228,8 +228,8 @@ export const PRIMITIVES: Record<string, Primitive> = {
   }
 };
 
-export function statusMeta(status: PrimitiveStatus): { dot: string; word: string } {
-  if (status === 'established') return { dot: '#59c48c', word: 'Établi' };
-  if (status === 'adapted') return { dot: '#e8b84b', word: 'Adapté / extrapolé' };
-  return { dot: '#6b7680', word: 'Artefact technique' };
+export function statusMeta(status: PrimitiveStatus): { word: string } {
+  if (status === 'established') return { word: 'Établi' };
+  if (status === 'adapted') return { word: 'Adapté, extrapolé' };
+  return { word: 'Artefact technique' };
 }

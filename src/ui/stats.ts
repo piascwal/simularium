@@ -27,23 +27,21 @@ export interface PopCounterParams {
 }
 
 export interface PopCounterContent {
+  counts: Record<string, number>;
   popCounterHtml: string;
   confusionStatsHtml: string | null;
 }
 
 export function buildPopCounterContent(p: PopCounterParams): PopCounterContent {
+  // Les effectifs par type sont affichés dans la barre, sur le bouton de chaque agent ; il ne
+  // reste ici que ce qui n'appartient à aucun d'eux.
   const counts = countByType(p.agents);
-  const rows = Object.keys(p.TYPES).map((type) => {
-    const n = counts[type] || 0;
-    return `<div class="pc-row"><span class="pc-dot" style="background:${p.TYPES[type].color}"></span>${p.TYPES[type].label} <b>${n}</b></div>`;
-  });
-  let popCounterHtml = rows.join('');
+  let popCounterHtml = '';
   if (p.popDynamicsMode && p.scenario === 'poisson') {
-    const preyCount = counts['poisson'] || 0;
-    popCounterHtml += `<div class="pc-row" style="margin-top:4px;border-top:1px solid rgba(255,255,255,.1);padding-top:4px;">Naissances cumulées <b>${p.totalBirths}</b> (plafond ${preyCount}/${p.noCapacityLimit ? '∞' : p.carryingCapacity})</div>`;
+    popCounterHtml += `<div><b>${p.totalBirths}</b> ${p.totalBirths > 1 ? 'naissances' : 'naissance'}, population ${counts['poisson'] || 0} sur ${p.noCapacityLimit ? '∞' : p.carryingCapacity}</div>`;
   }
   if (p.scenario === 'foule' && p.exitRemovesAgents) {
-    popCounterHtml += `<div class="pc-row" style="margin-top:4px;border-top:1px solid rgba(255,255,255,.1);padding-top:4px;">Évacués <b>${p.totalEvacuated}</b></div>`;
+    popCounterHtml += `<div><b>${p.totalEvacuated}</b> ${p.totalEvacuated > 1 ? 'évacués' : 'évacué'}</div>`;
   }
   let confusionStatsHtml: string | null = null;
   if (p.scenario === 'poisson' && p.predationMode) {
@@ -51,7 +49,7 @@ export function buildPopCounterContent(p: PopCounterParams): PopCounterContent {
     const pct = total > 0 ? Math.round((p.edgeCaptures / total) * 100) : 0;
     confusionStatsHtml = `Captures en bordure : <b>${p.edgeCaptures}</b> · au centre : <b>${p.interiorCaptures}</b>${total > 0 ? ` (${pct}% en bordure)` : ''}`;
   }
-  return { popCounterHtml, confusionStatsHtml };
+  return { counts, popCounterHtml, confusionStatsHtml };
 }
 
 export const STATS_MAX_POINTS = 90; // ~90s de fenêtre glissante
@@ -66,9 +64,9 @@ export function sampleStatsHistory(statsHistory: Record<string, number>[], agent
 export function renderStatsChartHtml(statsHistory: Record<string, number>[], TYPES: Record<string, AgentTypeDef>): string {
   const types = Object.keys(TYPES);
   if (statsHistory.length < 2) {
-    return '<div style="font-size:10.5px;color:var(--dim);padding:4px 2px;">Lance la simulation pour commencer à voir l’évolution des effectifs.</div>';
+    return '<p class="stats-empty">Lance la simulation : la courbe commence après deux secondes.</p>';
   }
-  const w = 240, h = 90, pad = 4;
+  const w = 320, h = 170, pad = 6;
   let maxV = 1;
   for (const snap of statsHistory) {
     for (const ty of types) {
@@ -82,10 +80,11 @@ export function renderStatsChartHtml(statsHistory: Record<string, number>[], TYP
       const y = pad + (h - pad * 2) * (1 - (snap[ty] || 0) / maxV);
       return `${i === 0 ? 'M' : 'L'}${x.toFixed(1)},${y.toFixed(1)}`;
     }).join(' ');
-    return `<path d="${d}" fill="none" stroke="${TYPES[ty].color}" stroke-width="1.6"/>`;
+    return `<path d="${d}" fill="none" stroke="${TYPES[ty].color}" stroke-width="2.5" stroke-linejoin="round" vector-effect="non-scaling-stroke"/>`;
   }).join('');
+  const last = statsHistory[statsHistory.length - 1];
   const legend = types.map((ty) =>
-    `<span class="sl-item"><span class="sl-dot" style="background:${TYPES[ty].color}"></span>${TYPES[ty].label}</span>`,
+    `<li><i style="background:${TYPES[ty].color}"></i>${TYPES[ty].label}<b>${last[ty] || 0}</b></li>`,
   ).join('');
-  return `<svg viewBox="0 0 ${w} ${h}" preserveAspectRatio="none">${paths}</svg><div class="stats-legend">${legend}</div>`;
+  return `<div class="stats-plot"><span>${maxV}</span><svg viewBox="0 0 ${w} ${h}" preserveAspectRatio="none" role="img" aria-label="Effectifs par type au cours du temps">${paths}</svg><span>0</span></div><ul class="stats-legend">${legend}</ul>`;
 }
