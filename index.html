@@ -39,7 +39,7 @@
     </button>
     <button class="scenario-card" data-scenario="foule">
       <canvas aria-hidden="true"></canvas>
-      <span class="sc-text"><span class="sc-name">Foule humaine</span><span class="sc-desc">Plus on se presse vers la sortie, moins on sort.</span></span>
+      <span class="sc-text"><span class="sc-name">Foule humaine</span><span class="sc-desc">Se presser devant une porte étroite ne fait presque rien gagner.</span></span>
     </button>
   </div>
 </div>
@@ -59,7 +59,7 @@
       </div>
       <div id="inspBody"></div>
     </div>
-    <div id="narration"><p id="narrSeen"></p><p id="narrRule"></p></div>
+    <div id="narration"><p id="narrSeen"></p><p id="narrRule"></p><button id="narrBasis" class="hidden"><span class="prim-dot"></span><span></span></button></div>
     <div id="placeBar" class="hidden">
       <span id="hint"></span>
       <div id="countRow" class="seg" role="group" aria-label="Nombre posé à chaque touche">
@@ -107,6 +107,16 @@
       <button id="closePanel" class="icon-btn" aria-label="Fermer"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
     </div>
     <div id="tabLearn" role="tabpanel">
+    <div class="collapsible" id="scienceCollapse">
+      <button class="collapse-header" data-collapse="scienceCollapse">
+        <span class="label">Ce qui est vrai, ce qui est adapté</span>
+        <span class="chev"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg></span>
+      </button>
+      <div class="collapse-body">
+        <div id="primitiveBadges" class="primitive-badges"></div>
+      </div>
+    </div>
+
     <div class="collapsible" id="legendHeider">
       <button class="collapse-header" data-collapse="legendHeider">
         <span class="label">L'expérience originale (1944)</span>
@@ -114,8 +124,8 @@
       </button>
       <div class="collapse-body">
         <div class="legend">
-          Fritz Heider et Marianne Simmel ont montré à des observateurs un court film où un grand triangle, un petit triangle et un cercle se déplaçaient simplement autour d'un rectangle ouvert. Sans qu'on leur dise quoi que ce soit, les observateurs ont spontanément raconté une histoire : "le grand triangle est méchant, il embête le petit cercle", "le cercle a peur et se réfugie"... alors qu'il ne s'agit que de formes géométriques sans intention réelle.<br><br>
-          Ce scénario recrée ce dispositif à l'identique : les formes ci-dessous n'ont ni peur ni intention — seuls des mouvements simples de poursuite, de fuite et d'interposition suffisent à déclencher cette attribution chez toi, l'observateur.
+          Fritz Heider et Marianne Simmel ont montré à des observateurs un court film où un grand triangle, un petit triangle et un cercle se déplaçaient simplement autour d'un rectangle ouvert. Sans qu'on leur dise quoi que ce soit, les observateurs ont spontanément raconté une histoire : « le grand triangle est une brute », « les deux autres lui échappent »... alors qu'il ne s'agit que de formes géométriques sans intention réelle.<br><br>
+          Ce scénario s'en inspire sans le reproduire : dans le film, chaque trajet était mis en scène image par image. Ici, les formes suivent des règles de poursuite, de fuite et d'interposition écrites pour Simularium. Elles n'ont ni peur ni intention, et l'histoire se forme quand même chez toi.
         </div>
       </div>
     </div>
@@ -132,7 +142,7 @@
           <b>Gardien</b> — s'interpose, repousse le chasseur.<br>
           <b>Errant</b> — dérive, indifférent au but.<br>
           <b>Refuge / Obstacle</b> — infranchissable ou visé.<br>
-          <b class="k-panic">Effet Looming</b> — réponse motrice automatique de survie si la menace franchit un seuil critique (renforce la lecture "il a peur" pour l'observateur).
+          <b class="k-panic">Effet Looming</b> — fuite déclenchée quand le chasseur approche assez vite pour grossir brusquement. C'est ce qui donne l'impression qu'il a peur.
         </div>
       </div>
     </div>
@@ -144,8 +154,8 @@
       </button>
       <div class="collapse-body">
         <div class="legend">
-          <b>Ouvrière</b> — cherche la nourriture au hasard ou en suivant la piste de phéromone, revient au nid en ligne directe une fois chargée, en déposant sa propre piste.<br>
-          <b>Éclaireuse</b> — explore sans jamais suivre les pistes existantes ; si elle trouve de la nourriture, elle marque un chemin de retour plus fort pour recruter les ouvrières.<br>
+          <b>Ouvrière</b> — cherche au hasard ou suit la piste verte, rentre chargée en marquant la sienne, puis retourne de mémoire là où elle a trouvé.<br>
+          <b>Éclaireuse</b> — explore sans suivre les pistes ; si elle trouve, elle marque un retour plus fort pour recruter les ouvrières.<br>
           <b>Soldat</b> — patrouille près du nid ; poursuit et neutralise tout intrus détecté.<br>
           <b>Intrus</b> — traque les ouvrières et éclaireuses isolées ; les élimine s'il les rattrape avant un soldat.<br>
           <b>Reine</b> — immobile, pond de nouvelles ouvrières tant que la colonie n'est pas au maximum ; sa vitesse de ponte augmente avec le nombre de nourrices à proximité.<br>
@@ -153,8 +163,8 @@
           <b>Fossoyeuse</b> — récupère les cadavres au sol et les évacue vers la décharge (cercle en pointillés).<br>
           <b class="k-corpse">Croix brune</b> — cadavre en attente d'évacuation ; disparaît seul après 20s si personne ne s'en occupe.<br>
           <b>Nourriture</b> — chaque grain rouge est une part du stock ; la grappe rétrécit à mesure que les ouvrières la récoltent.<br>
-          <b class="k-return">Piste verte</b> — phéromone de retour (recrutement), effectivement suivie par les autres ouvrières.<br>
-          <b class="k-search">Piste orange</b> — phéromone de recherche ; une fourmi chargée la suit au retour pour retracer le chemin réellement praticable, en complément de sa boussole interne.<br>
+          <b class="k-return">Piste verte</b> — phéromone de retour (recrutement), suivie par les ouvrières qui n'ont pas de souvenir à elles.<br>
+          <b class="k-search">Piste orange</b> — terrain déjà exploré ; celles qui cherchent s'en détournent légèrement.<br>
           <b class="k-follow">Anneau bleu</b> — cette fourmi vient de détecter et de suivre la piste de retour d'une autre.
         </div>
       </div>
@@ -169,7 +179,7 @@
         <div class="legend">
           <b>Poisson</b> — s'aligne, se rapproche et s'écarte de ses voisins selon les 3 curseurs de cohésion/alignement/séparation (Boids). Fuit un prédateur détecté, priorité absolue.<br>
           <b>Prédateur</b> — poursuit le poisson le plus proche à portée de perception, exactement comme le chasseur de Heider-Simmel (même mécanisme générique, autre habillage).<br>
-          <b class="k-panic">Effet Looming</b> — réponse de fuite automatique si le prédateur franchit le seuil critique.<br>
+          <b class="k-panic">Effet Looming</b> — fuite déclenchée quand le prédateur grossit trop vite aux yeux du poisson, donc de plus loin s'il est rapide.<br>
           <b>Effet de confusion</b> — avec la Prédation par contact activée, la capture n'est plus automatique : plus le poisson ciblé a de voisins proches, plus il a de chances d'échapper à l'attaque. La prédation de bordure (poissons en périphérie plus souvent capturés) en découle naturellement, mesurée dans l’onglet Régler.<br>
           Le mécanisme de poursuite/fuite est le même que chasseur/fugitif de Heider-Simmel (même primitive générique, autre habillage), mais Prédation par contact et Dynamique de population (faim/naissance) sont exclusifs à ce scénario — ils n'ont pas leur place dans une expérience de perception pure.
         </div>
@@ -183,21 +193,11 @@
       </button>
       <div class="collapse-body">
         <div class="legend">
-          <b>Piéton</b> — cherche en permanence la sortie la plus proche, s'aligne partiellement sur ses voisins (effet de harde), et ralentit quand il est tassé (congestion).<br>
-          <b>Sortie</b> — objectif recherché par tous les piétons ; par défaut, un piéton qui l'atteint est évacué (disparaît). Désactivable dans Régler pour en faire un simple point de rassemblement où les piétons s'accumulent sans disparaître.<br>
-          <b class="k-panic">Alarme</b> — déclenche la panique (Looming) chez tout piéton à proximité, qui fuit tout en continuant de viser une sortie.<br>
-          <b>Congestion</b> — plus les piétons sont tassés localement, plus ils ralentissent : c'est ce mécanisme qui crée l'embouteillage paradoxal à la sortie, pas la panique elle-même. Monte le curseur pour l'exagérer, descends-le à zéro pour t'en convaincre par contraste.
+          <b>Piéton</b> — avance vers la sortie la plus accessible, garde ses distances, et se retrouve comprimé quand la foule se serre. Un piéton mesure 60 cm de large.<br>
+          <b>Sortie</b> — un piéton qui l'atteint est évacué. Désactivable dans Régler pour en faire un point de rassemblement.<br>
+          <b class="k-panic">Alarme</b> — les piétons proches pressent le pas et la contournent, ou choisissent une autre sortie s'il y en a une. Deux sorties se partagent la foule.<br>
+          <b>À essayer</b> — augmente la vitesse : passer de 45 à 100 ne fait gagner que quelques secondes. Mets ensuite le frottement à zéro : la même accélération divise le temps par deux. Gomme un mur pour élargir la porte.
         </div>
-      </div>
-    </div>
-
-    <div class="collapsible collapsed" id="scienceCollapse">
-      <button class="collapse-header" data-collapse="scienceCollapse">
-        <span class="label">Fondement scientifique de la configuration actuelle</span>
-        <span class="chev"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg></span>
-      </button>
-      <div class="collapse-body">
-        <div id="primitiveBadges" class="primitive-badges"></div>
       </div>
     </div>
 
@@ -213,11 +213,11 @@
         <span class="chev"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg></span>
       </button>
       <div class="collapse-body">
-        <div class="slider-row">
+        <div class="slider-row" id="rowPerception">
           <div class="top"><span>Rayon de perception</span><span id="vPerc"></span></div>
           <input type="range" id="perception" min="40" max="400" value="180">
         </div>
-        <div class="slider-row">
+        <div class="slider-row" id="rowForce">
           <div class="top"><span>Intensité des réactions</span><span id="vForce"></span></div>
           <input type="range" id="force" min="1" max="30" value="12">
         </div>
@@ -226,10 +226,10 @@
           <input type="range" id="speed" min="10" max="100" value="45">
         </div>
         <div class="slider-row" id="rowPanic">
-          <div class="top"><span class="k-panic">Zone de déclenchement (Looming)</span><span id="vPanic"></span></div>
+          <div class="top"><span class="k-panic">Distance de déclenchement de la fuite</span><span id="vPanic"></span></div>
           <input type="range" id="panicRadius" min="20" max="250" value="80">
         </div>
-        <div class="slider-row">
+        <div class="slider-row" id="rowAvoidance">
           <div class="top"><span>Sensibilité aux obstacles / bords / coins</span><span id="vAvoid"></span></div>
           <input type="range" id="avoidance" min="30" max="200" value="30" step="5">
         </div>
@@ -239,7 +239,7 @@
           <input type="range" id="starvation" min="5" max="60" value="20" step="1">
         </div>
         <div class="slider-row hidden" id="rowBirthRate">
-          <div class="top"><span>Taux de natalité (proie)</span><span id="vBirthRate"></span></div>
+          <div class="top"><span>Natalité maximale (proies)</span><span id="vBirthRate"></span></div>
           <input type="range" id="birthRateSlider" min="0" max="60" value="15" step="1">
         </div>
         <div class="slider-row hidden" id="rowCapacity">
@@ -268,9 +268,9 @@
           <div id="confusionStats" class="hidden"></div>
         </div>
 
-        <div class="slider-row hidden" id="rowCongestion">
-          <div class="top"><span>Force de congestion (faster-is-slower)</span><span id="vCongestion"></span></div>
-          <input type="range" id="congestion" min="0" max="60" value="12" step="1">
+        <div class="slider-row hidden" id="rowFriction">
+          <div class="top"><span>Frottement entre les corps (100 % = étude)</span><span id="vFriction"></span></div>
+          <input type="range" id="friction" min="0" max="200" value="100" step="10">
         </div>
 
         <div class="slider-row hidden" id="rowAntCapacity">

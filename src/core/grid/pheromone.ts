@@ -1,8 +1,7 @@
 import { PCELL } from '../constants';
 
-// Deux pistes distinctes (colonie de fourmis) : "retour" (recrutement établi,
-// Deneubourg et al. 1990) et "recherche" (marquage d'exploration, extrapolation
-// — voir primitive marquageExploration).
+// Deux pistes distinctes (colonie de fourmis) : "retour" (recrutement vers la nourriture) et
+// "recherche" (terrain déjà exploré). Voir les primitives deposerTrace et marquageExploration.
 export let pcols = 0;
 export let prows = 0;
 export let pherReturn: Float32Array | null = null;
@@ -20,19 +19,39 @@ export function initPheromoneGrid(worldW: number, worldH: number): void {
   pherSearch = new Float32Array(pcols * prows);
 }
 
+// Plafond de concentration : assez haut pour qu'une piste très fréquentée reste plus attirante
+// qu'une piste qui débute, au lieu que toutes saturent au même niveau.
+const PHER_MAX = 6;
+
+// Dépôt et lecture sont interpolés entre les quatre cases voisines : la piste est un ruban continu,
+// et une fourmi lit une vraie différence entre sa gauche et sa droite.
 export function depositPheromone(field: Float32Array | null, x: number, y: number, amount: number): void {
   if (!field) return;
-  const gx = Math.floor(x / PCELL), gy = Math.floor(y / PCELL);
-  if (gx < 0 || gy < 0 || gx >= pcols || gy >= prows) return;
-  const i = pidx(gx, gy);
-  field[i] = Math.min(1, field[i] + amount);
+  const fx = x / PCELL - 0.5, fy = y / PCELL - 0.5;
+  const x0 = Math.floor(fx), y0 = Math.floor(fy), ax = fx - x0, ay = fy - y0;
+  for (let j = 0; j < 2; j++) {
+    for (let i = 0; i < 2; i++) {
+      const gx = x0 + i, gy = y0 + j;
+      if (gx < 0 || gy < 0 || gx >= pcols || gy >= prows) continue;
+      const k = pidx(gx, gy);
+      field[k] = Math.min(PHER_MAX, field[k] + amount * (i ? ax : 1 - ax) * (j ? ay : 1 - ay));
+    }
+  }
 }
 
 export function samplePheromone(field: Float32Array | null, x: number, y: number): number {
   if (!field) return 0;
-  const gx = Math.floor(x / PCELL), gy = Math.floor(y / PCELL);
-  if (gx < 0 || gy < 0 || gx >= pcols || gy >= prows) return 0;
-  return field[pidx(gx, gy)];
+  const fx = x / PCELL - 0.5, fy = y / PCELL - 0.5;
+  const x0 = Math.floor(fx), y0 = Math.floor(fy), ax = fx - x0, ay = fy - y0;
+  let v = 0;
+  for (let j = 0; j < 2; j++) {
+    for (let i = 0; i < 2; i++) {
+      const gx = x0 + i, gy = y0 + j;
+      if (gx < 0 || gy < 0 || gx >= pcols || gy >= prows) continue;
+      v += field[pidx(gx, gy)] * (i ? ax : 1 - ax) * (j ? ay : 1 - ay);
+    }
+  }
+  return v;
 }
 
 function evaporatePheromoneField(field: Float32Array | null, dt: number, rate: number): void {
@@ -44,16 +63,11 @@ function evaporatePheromoneField(field: Float32Array | null, dt: number, rate: n
   }
 }
 
-// persistence=1 reproduit les taux d'origine (0.15 retour, 0.05 recherche) ; >1 les fait durer
-// plus longtemps (taux divisé d'autant), <1 les fait s'évaporer plus vite. Un facteur commun aux
-// deux pistes, pas un curseur par piste : garde le ratio 3:1 établi entre elles (Jackson &
-// Ratnieks 2006 — systèmes de pistes à durées de vie différentes selon leur rôle) quel que soit
-// le réglage global.
+// Durées de vie accélérées pour l'écran : une piste réelle dure de quelques minutes à plusieurs
+// heures. Le critère retenu est qu'une piste survive à un aller-retour complet (une vingtaine de
+// secondes ici), faute de quoi personne n'arrive jamais à temps pour la suivre.
 export function evaporatePheromone(dt: number, persistence: number = 1): void {
-  // La piste de retour (recrutement) s'efface vite — elle n'a de sens que peu de temps.
-  // La piste de recherche dure plus longtemps : c'est le marqueur qui doit encore exister
-  // quand la fourmi revient d'un trajet long.
   const p = Math.max(0.05, persistence);
-  evaporatePheromoneField(pherReturn, dt, 0.15/p);
-  evaporatePheromoneField(pherSearch, dt, 0.05/p);
+  evaporatePheromoneField(pherReturn, dt, 0.035 / p);
+  evaporatePheromoneField(pherSearch, dt, 0.05 / p);
 }

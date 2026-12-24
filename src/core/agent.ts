@@ -1,3 +1,4 @@
+import type { DistanceField } from './grid/distanceField';
 import type { Point } from './types';
 
 // Champs posés à la création (addAgent) ci-dessous ; le reste (préfixé `_`) est
@@ -16,18 +17,25 @@ export interface Agent {
   _stuckTimer: number;
   _lastCheckX: number;
   _lastCheckY: number;
-  _lastCheckGoalDist?: number;
-  _stuckStreak?: number;
-  // Lissage de la direction vers l'objectif du scénario (sortie pour la foule, nid pour les
-  // fourmis chargées) — voir computeSmoothedGoalDirection() dans simulate.ts
-  _smoothGoalDx?: number;
-  _smoothGoalDy?: number;
+  // Primitive (core/primitives.ts) qui guide l'agent en ce moment : affichée par l'inspecteur
+  _rule?: string;
+  _turn?: number; // vitesse de rotation de la marche aléatoire corrélée
+  // Itinéraire vers une cible cachée par un mur (navigate.ts)
+  _nav?: { t: number; field: DistanceField | null };
+  // Foule : vitesse réelle (px/s) et vitesse désirée du modèle de force sociale
+  _vx?: number;
+  _vy?: number;
+  _wantedSpeed?: number;
+  _exit?: number; // sortie visée
   _carryingFood: boolean;
   _carryingCorpse: boolean;
   _spawnCooldown: number;
   _gidx?: number;
   // Chasseur/prédateur : chasse, fuite, faim, cible verrouillée
   _fleeing?: boolean;
+  _fleeUntil?: number; // recul en cours devant un gardien
+  _pauseUntil?: number; // temps mort du chasseur après une bousculade
+  _fatigue?: number;   // essoufflement du fugitif, 0 à 1
   _hunting?: boolean;
   _hunger?: number;
   _huntMotivation?: number;
@@ -43,14 +51,15 @@ export interface Agent {
   _lastHasDesire?: boolean;
   _lastDesiredX?: number;
   _lastDesiredY?: number;
-  // Anti-blocage (suivi de contour type "Bug2")
+  // Anti-blocage : pas de côté en cours
   _escapeUntil?: number;
-  _escapeStartX?: number;
-  _escapeStartY?: number;
-  _escapeSign?: number;
-  _escapeAngleAccum?: number;
+  _escapeAngle?: number;
   // Colonie de fourmis : suit une piste de phéromone détectée
   _followingTrail?: boolean;
+  _route?: Point[];    // repères du dernier retour, relus à l'envers pour y retourner
+  _routeT?: number;    // dernier repère atteint (horloge t)
+  _foodLeft?: boolean; // il restait de la nourriture au moment de partir
+  _searchT?: number;   // temps passé à chercher sans rien trouver
 }
 
 export interface FoodSource extends Point {

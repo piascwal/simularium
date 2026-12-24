@@ -1,12 +1,13 @@
 import { rand } from './rng';
-import { evaporatePheromone, depositPheromone, samplePheromone, pherReturn, pherSearch } from './grid/pheromone';
+import { evaporatePheromone } from './grid/pheromone';
 import { disturbGridAt } from './grid/conway';
-import { sampleNestDistance } from './grid/nestDistance';
-import { sampleExitDistance } from './grid/exitDistance';
 import { closestPointOnWall } from './grid/geometry';
-import { buildAgentGrid, forEachNearby, nearestBy } from './grid/agentSpatialHash';
+import { buildAgentGrid, forEachNearby, nearestBy, wrapDx, wrapDy } from './grid/agentSpatialHash';
 import { createAgent, ageCorpses as ageCorpsesCore, getMidden as getMiddenCore } from './agent';
-import { MENU_BAR_H, DIST_CELL } from './constants';
+import { MENU_BAR_H } from './constants';
+import { clearPath, headingTo, wanderTurn } from './navigate';
+import { forage } from './behaviors/forager';
+import { stepCrowd } from './behaviors/crowd';
 import type { Agent, FoodSource, Exit, Alarm, Corpse, Door } from './agent';
 import type { AgentTypeDef, Obstacle, Point, ScenarioId } from './types';
 
@@ -21,42 +22,6 @@ function forEachNearbyAgents(x: number, y: number, radius: number, cb: (other: A
 function nearestAgentBy(agent: Agent, match: (other: Agent) => boolean, maxRadius?: number) {
   return nearestBy<Agent>(agent, match, maxRadius);
 }
-// Un seul des deux champs de distance est jamais actif à la fois (chacun n'existe que pour
-// son propre scénario) : pas besoin de distinguer par agent.type, l'autre renvoie toujours -1.
-function sampleGoalDistance(x: number, y: number): number {
-  const ed = sampleExitDistance(x, y);
-  if(ed >= 0) return ed;
-  return sampleNestDistance(x, y);
-}
-
-// Direction lissée vers l'objectif du scénario (nid pour les fourmis, sortie pour la foule —
-// via sampleGoalDistance, qui bascule automatiquement sur le bon champ selon le scénario actif),
-// en tenant compte des murs. Partagée entre les deux comportements : le rééchantillonnage brut
-// à 5 angles autour du cap courant est identique dans les deux cas, tout comme le risque de
-// bruit qui va avec (le cap courant varie beaucoup en foule dense ou en essaim compact). La
-// moyenne mobile porte sur le VECTEUR (pas l'angle brut, qui aurait une discontinuité à ±180°) ;
-// sa norme peut descendre sous 1 quand la direction visée change souvent d'une frame à l'autre —
-// un amortissement naturel, pas un bug, donc les appelants utilisent dx/dy tels quels plutôt que
-// de renormaliser via l'angle. Retourne null si le champ est indisponible (scénario sans champ
-// concerné, ou juste après un changement de scénario avant le premier calcul) — l'appelant se
-// replie alors sur la ligne droite vers l'objectif.
-function computeSmoothedGoalDirection(agent: Agent): { dx: number; dy: number } | null {
-  const myDist = sampleGoalDistance(agent.x, agent.y);
-  if(myDist < 0) return null;
-  const sampleD = DIST_CELL*1.4;
-  const angles = [agent.angle, agent.angle-0.5, agent.angle+0.5, agent.angle-1.1, agent.angle+1.1];
-  let bestA = agent.angle, bestV = myDist;
-  for(const ang of angles){
-    const v = sampleGoalDistance(agent.x+Math.cos(ang)*sampleD, agent.y+Math.sin(ang)*sampleD);
-    if(v>=0 && v<bestV){ bestV=v; bestA=ang; }
-  }
-  const rawDx = Math.cos(bestA), rawDy = Math.sin(bestA);
-  const smDx = (agent._smoothGoalDx ?? rawDx) * 0.8 + rawDx * 0.2;
-  const smDy = (agent._smoothGoalDy ?? rawDy) * 0.8 + rawDy * 0.2;
-  agent._smoothGoalDx = smDx; agent._smoothGoalDy = smDy;
-  return { dx: smDx, dy: smDy };
-}
-
 // updateAgents() déplacé en bloc depuis le monolithe (tranche 9 du plan de migration),
 // structure interne intouchée. La fonction ne touche jamais le DOM — c'est justement
 // cette propriété qui permettra plus tard de la réutiliser telle quelle dans un
@@ -114,7 +79,7 @@ export interface SimulationState {
   antCarryingCapacity: number;
   antNoCapacityLimit: boolean;
   // Foule humaine
-  congestionStrength: number;
+  crowdFriction: number; // 1 = frottement publié par Helbing et al., 0 = aucun
   exitRemovesAgents: boolean;
   totalEvacuated: number; // lecture-écriture
   // Sélection / inspecteur (selectedTrail muté en place, jamais réassigné ici)
@@ -140,34 +105,49 @@ export function updateAgents(
     edgeCaptures, interiorCaptures,
     cohesionWeight, alignmentWeight, separationWeight,
     pheromoneRange, pheromonePersistence, antCarryingCapacity, antNoCapacityLimit,
-    congestionStrength, exitRemovesAgents, totalEvacuated,
+    crowdFriction, exitRemovesAgents, totalEvacuated,
     selectedAgentId, selectedTrail,
   } = state;
 
-  // Wrappers locaux recréant les helpers historiquement définis comme fonctions
-  // main.ts (nearest/addAgent/getMidden/rebuildAgentGrid/ageCorpses/relation) —
-  // même nom, même comportement, pour que le corps ci-dessous (verbatim) n'ait
-  // besoin d'aucune modification.
+  // Raccourcis liés à l'état de cette frame.
   function nearest(agent: Agent, type: string) {
     return nearestAgentBy(agent, (o: Agent) => o.type === type);
   }
   function addAgent(type: string, x: number, y: number): void {
     agents.push(createAgent(type, x, y, rand));
   }
+  // Primitive "looming" (Dill 1974) : la proie réagit à la vitesse à laquelle l'image du prédateur
+  // grossit. Pour un prédateur de taille S approchant à la vitesse v, ce seuil est franchi à une
+  // distance proportionnelle à √(S·v) : un prédateur rapide fait fuir de plus loin, un prédateur
+  // qui s'éloigne ne fait pas fuir. panicRadius est la distance pour une approche à vitesse de
+  // croisière ; le plancher évite qu'une proie se laisse frôler sans réagir.
+  function loomingDistance(prey: Agent, hunter: Agent): number {
+    const dx = wrapDx(prey.x-hunter.x), dy = wrapDy(prey.y-hunter.y), d = Math.hypot(dx,dy) || 1;
+    const approach = (hunter._lastSpeed ?? speed) * (Math.cos(hunter.angle)*dx + Math.sin(hunter.angle)*dy) / d;
+    return panicRadius * Math.max(0.4, Math.sqrt(Math.max(0, approach) / speed));
+  }
+  function wander(agent: Agent, spread: number): void {
+    wanderTurn(agent, dt, spread);
+    agent._rule = 'errance';
+  }
+  // Cap vers un point, en contournant les murs s'il y en a.
+  function heading(agent: Agent, x: number, y: number): Point {
+    return headingTo(agent, {x, y}, blockingObstacles, t, worldW, worldH);
+  }
+  // Perçoit-on cet agent ? Un mur cache ce qui est derrière.
+  function sees(agent: Agent, hit: { a: Agent; d: number } | null): Agent | null {
+    return hit && clearPath(agent, hit.a, blockingObstacles) ? hit.a : null;
+  }
   function getMidden(): Point {
     return getMiddenCore(worldW, worldH);
   }
   function rebuildAgentGrid(): void {
-    buildAgentGrid(agents, worldW, worldH);
+    buildAgentGrid(agents, worldW, worldH, boundaryMode==='wrap');
   }
   function ageCorpses(dt: number): void {
     corpses = ageCorpsesCore(corpses, dt);
   }
-  // relation() : logique de scénario (chasseur/fugitif, prédateur/proie) — voir
-  // core/scenarios/*.ts pour la donnée, pas encore table-drivée ici (tranche 7
-  // fusionnée avec celle-ci, cf. plan de migration : setupDefaultPopulation()
-  // dépendait déjà des entités, donc la logique de scénario ne pouvait de toute
-  // façon pas être finalisée avant que ce fichier existe).
+  // Attirance (> 0) ou répulsion (< 0) à distance entre deux types d'agents.
   function relation(self: string, other: string): number {
     if (scenario === 'heider') {
       if (self === 'fugitif' && other === 'chasseur') return -1;
@@ -192,11 +172,27 @@ export function updateAgents(
     return 0;
   }
 
-  // ---- corps historique de updateAgents(), déplacé verbatim ----
     t += dt;
     evaporatePheromone(dt, pheromonePersistence);
     ageCorpses(dt);
     rebuildAgentGrid();
+
+    // La foule a sa propre dynamique (forces et inertie), sans rapport avec les agents qui
+    // choisissent un cap et avancent : elle ne passe par rien de ce qui suit.
+    if(scenario==='foule'){
+      const out = stepCrowd(agents, a=>TYPES[a.type].radius, dt, {
+        exits, alarms, obstacles, worldW, worldH, wrap: boundaryMode==='wrap',
+        speed, panicRadius, panicOn: loomingMode,
+        friction: crowdFriction, exitRemovesAgents,
+      });
+      const sel = selectedAgentId ? agents.find(a=>a.id===selectedAgentId) : null;
+      if(sel){ selectedTrail.push({x:sel.x, y:sel.y}); if(selectedTrail.length>500) selectedTrail.shift(); }
+      state.t = t;
+      if(out.length) state.agents = agents.filter(a=>!out.includes(a));
+      state.totalEvacuated = totalEvacuated + out.length;
+      return;
+    }
+
     // Reine mise en cache une fois par frame : appeler agents.find() depuis chaque fourmi
     // (comme avant) redevient O(n) par fourmi, donc O(n²) au global sur une grosse colonie.
     const queenRef = scenario==='ants' ? agents.find(a=>a.type==='reine') : null;
@@ -212,7 +208,7 @@ export function updateAgents(
       if(a.type!=='chasseur') continue;
       a._target = nearest(a,'fugitif');
       a._hunting = !!a._target;
-      a._fleeing = false;
+      a._fleeing = t < (a._fleeUntil ?? 0);
     }
 
     // --- pré-passe : gardiens (Heider-Simmel) ---
@@ -236,7 +232,12 @@ export function updateAgents(
         if(d<bestD){ bestD=d; bestCh=other; }
       }
       a._defendTarget = bestCh;
-      if(bestCh) bestCh._fleeing = true;
+      // Le chasseur ne recule que devant un gardien arrivé tout près : s'il tournait bride dès que
+      // le gardien s'intéresse à lui, il n'atteindrait jamais personne et la scène perdrait sa tension.
+      if(bestCh && Math.hypot(bestCh.x-a.x, bestCh.y-a.y) < perception*0.18){
+        bestCh._fleeing = true;
+        bestCh._fleeUntil = t + 2.5; // un recul franc, sinon il hésite sur place à la limite du rayon
+      }
     }
 
     // --- pré-passe : portes (Heider-Simmel) ---
@@ -305,13 +306,14 @@ export function updateAgents(
 
       // --- 1. PRIORITÉ ABSOLUE : EFFET LOOMING / FUITE DU PRÉDATEUR ---
       // Primitives : "looming" (established) déclenche "fuir" (established).
-      if(loomingMode && isPreyType && nearestHunter && nearestHunter.d < panicRadius){
+      if(loomingMode && isPreyType && nearestHunter && nearestHunter.d < loomingDistance(agent, nearestHunter.a)){
         agent._panicIntensity = 1;
         agent.isPanicking = true;
-        const dx = agent.x - nearestHunter.a.x;
-        const dy = agent.y - nearestHunter.a.y;
+        const dx = wrapDx(agent.x - nearestHunter.a.x);
+        const dy = wrapDy(agent.y - nearestHunter.a.y);
         const d = Math.hypot(dx,dy) || 1;
-        desiredX += (dx/d) * 12.0; 
+        agent._rule = 'looming';
+        desiredX += (dx/d) * 12.0;
         desiredY += (dy/d) * 12.0;
         hasDesire = true;
       }
@@ -323,9 +325,9 @@ export function updateAgents(
         const dangerPresent = nearestHunter && nearestHunter.d < perception;
         
         if(agent.type==='fugitif' && refuge && !dangerPresent){
-          const dx=refuge.x-agent.x, dy=refuge.y-agent.y;
-          const d=Math.hypot(dx,dy)||1;
-          desiredX += (dx/d)*1.4; desiredY += (dy/d)*1.4; hasDesire=true;
+          // Une porte fermée ne le détourne pas : elle s'ouvrira à son approche.
+          const h = headingTo(agent, refuge, obstacles, t, worldW, worldH);
+          desiredX += h.x*1.4; desiredY += h.y*1.4; hasDesire=true; agent._rule = 'rechercheRefuge';
         }
 
       }
@@ -366,15 +368,16 @@ export function updateAgents(
           let ax=0, ay=0, cx=0, cy=0, sx=0, sy=0, n=0;
           forEachNearbyAgents(agent.x, agent.y, boidRadius, other=>{
             if(other===agent || other.type!=='poisson') return;
-            const dx=other.x-agent.x, dy=other.y-agent.y;
+            const dx=wrapDx(other.x-agent.x), dy=wrapDy(other.y-agent.y);
             const d=Math.hypot(dx,dy);
             if(d>boidRadius || d<0.001) return;
             n++;
             ax += Math.cos(other.angle); ay += Math.sin(other.angle);
-            cx += other.x; cy += other.y;
+            cx += agent.x+dx; cy += agent.y+dy;
             if(d<28){ sx -= dx/d; sy -= dy/d; }
           });
           if(n>0){
+            agent._rule = 'cohesionBanc';
             desiredX += (ax/n)*alignmentWeight; desiredY += (ay/n)*alignmentWeight;
             const mx=cx/n, my=cy/n;
             const cdx=mx-agent.x, cdy=my-agent.y;
@@ -384,8 +387,7 @@ export function updateAgents(
             hasDesire = true;
           } else {
             // Primitive "errance" (adapted) : aucun voisin détecté, dérive aléatoire.
-            const wn = Math.sin(agent.wander+t*0.6)*0.6;
-            agent.angle += wn*dt;
+            wander(agent, 0.8);
           }
         }
       }
@@ -401,107 +403,7 @@ export function updateAgents(
         agent._huntMotivation = popDynamicsMode ? Math.min(1, (agent._hunger||0) / Math.max(1, starvationTime*0.4)) : 1;
         if(!agent._hunting){
           // Primitive "errance" (adapted) : même correctif que le chasseur — recherche active.
-          const n = Math.sin(agent.wander+t*0.6)*0.6;
-          agent.angle += n*dt;
-        }
-      }
-
-      // ================= FOULE HUMAINE =================
-      if(agent.type==='pieton'){
-        // Primitive "rechercheSortie" (adapted) : même patron que la recherche de refuge du
-        // fugitif — toujours active, y compris en panique (on continue de viser une sortie
-        // même en fuyant, cohérent avec les observations de Helbing et al. 2000).
-        let nearestExit=null, bdE=Infinity;
-        for(const ex of exits){
-          const d = Math.hypot(ex.x-agent.x, ex.y-agent.y);
-          if(d<bdE){ bdE=d; nearestExit=ex; }
-        }
-        // Direction vers la sortie, consciente des murs — calculée une fois ici, réutilisée par
-        // la panique ci-dessous (au lieu d'une fuite en ligne droite qui, elle, les ignore).
-        let exitAngle: number | null = null;
-        if(nearestExit){
-          if(exitRemovesAgents && bdE < nearestExit.r){
-            toEvacuate.push(agent);
-          }
-          // Primitive "grilleDistanceSortie" (adapted) : descend le gradient de distance à la
-          // sortie la plus proche calculé par BFS en tenant compte des murs (core/grid/exitDistance.ts)
-          // — un piéton ne fonce plus tout droit dans un obstacle qui coupe la ligne directe vers
-          // la sortie. Repli sur la ligne droite seulement si le champ est indisponible (ex. juste
-          // après un changement de scénario, avant le premier recalcul).
-          const smoothed = computeSmoothedGoalDirection(agent);
-          if(smoothed){
-            exitAngle = Math.atan2(smoothed.dy, smoothed.dx);
-            desiredX += smoothed.dx*1.2; desiredY += smoothed.dy*1.2; hasDesire=true;
-          } else {
-            const dx=nearestExit.x-agent.x, dy=nearestExit.y-agent.y;
-            const d=Math.hypot(dx,dy)||1;
-            exitAngle = Math.atan2(dy,dx);
-            desiredX += (dx/d)*1.2; desiredY += (dy/d)*1.2; hasDesire=true;
-          }
-        }
-
-        // Primitive "harde" (established, Couzin et al. 2002 ; Moussaïd et al. 2011) : tendance
-        // à s'aligner sur la direction moyenne des piétons proches, surtout utile quand la vue
-        // dégagée sur la sortie manque — un comportement de suivi de foule, pas d'imitation volontaire.
-        let ax=0, ay=0, nH=0;
-        const herdRadius = perception*0.4;
-        forEachNearbyAgents(agent.x, agent.y, herdRadius, other=>{
-          if(other===agent || other.type!=='pieton') return;
-          const d = Math.hypot(other.x-agent.x, other.y-agent.y);
-          if(d < herdRadius){ ax+=Math.cos(other.angle); ay+=Math.sin(other.angle); nH++; }
-        });
-        if(nH>0){ desiredX += (ax/nH)*0.4; desiredY += (ay/nH)*0.4; hasDesire=true; }
-
-        // Primitive "espacePersonnel" (established, Helbing, Farkas & Vicsek 2000 — le modèle de
-        // force sociale complet comprend un terme d'attraction vers l'objectif ET un terme de
-        // répulsion entre piétons ; seul le premier était implémenté ici, donc rien n'empêchait
-        // deux piétons de se superposer entièrement. Sans limite physique à la densité locale, un
-        // goulot d'étranglement (porte étroite) ne forme pas une file mais un tas de triangles
-        // empilés au même endroit, qui ne se distingue plus d'un blocage même quand le flux réel
-        // continue. Rayon volontairement court (l'espace personnel, pas un évitement anticipé
-        // comme le troupeau ci-dessus) pour ne concurrencer la recherche de sortie qu'au contact.
-        let spx=0, spy=0;
-        const personalSpace = 16;
-        forEachNearbyAgents(agent.x, agent.y, personalSpace, other=>{
-          if(other===agent || other.type!=='pieton') return;
-          const dx = agent.x-other.x, dy = agent.y-other.y;
-          const d = Math.hypot(dx,dy);
-          if(d < personalSpace && d>0.01){
-            const w = (1-d/personalSpace)*2.0;
-            spx += (dx/d)*w; spy += (dy/d)*w;
-          }
-        });
-        if(spx!==0 || spy!==0){ desiredX += spx; desiredY += spy; hasDesire=true; }
-
-        // Primitive "looming"/"fuir" (established) réutilisées telles quelles : une alarme
-        // proche déclenche la même panique que le looming prédateur, source statique en plus.
-        if(loomingMode){
-          let bdA=Infinity, nearestAlarm=null;
-          for(const al of alarms){
-            const d = Math.hypot(al.x-agent.x, al.y-agent.y);
-            if(d<bdA){ bdA=d; nearestAlarm=al; }
-          }
-          if(nearestAlarm && bdA < panicRadius){
-            agent._panicIntensity = 1;
-            agent.isPanicking = true;
-            if(exitAngle !== null){
-              // La panique amplifie l'urgence vers la sortie (déjà consciente des murs) plutôt que
-              // d'ajouter une fuite en ligne droite depuis l'alarme qui les ignorerait — sinon un
-              // piéton pris entre l'alarme et un mur reste bloqué au lieu de continuer vers la
-              // sortie. Cohérent avec Helbing, Farkas & Vicsek 2000 : la panique amplifie la
-              // vitesse désirée vers la sortie, ce n'est pas un nouveau vecteur de fuite aveugle.
-              // Poids modéré (pas 10x comme la fuite en ligne droite) : même lissée, la direction
-              // peut encore changer d'une frame à l'autre en foule dense — l'amplifier trop fort
-              // transforme le moindre ajustement de cap en embardée visible.
-              desiredX += Math.cos(exitAngle)*4.0; desiredY += Math.sin(exitAngle)*4.0; hasDesire=true;
-            } else {
-              // Aucune sortie sur la scène pour guider la fuite : repli sur la ligne droite
-              // depuis l'alarme, seule information disponible.
-              const dx = agent.x-nearestAlarm.x, dy = agent.y-nearestAlarm.y;
-              const d = Math.hypot(dx,dy)||1;
-              desiredX += (dx/d)*12.0; desiredY += (dy/d)*12.0; hasDesire=true;
-            }
-          }
+          wander(agent, 0.8);
         }
       }
 
@@ -512,15 +414,13 @@ export function updateAgents(
         if(bc && bc._target){
           const fu = bc._target.a;
           const mx=(bc.x+fu.x)/2, my=(bc.y+fu.y)/2;
-          const dx=mx-agent.x, dy=my-agent.y;
-          const d=Math.hypot(dx,dy)||1;
-          desiredX += (dx/d)*1.2; desiredY += (dy/d)*1.2; hasDesire=true;
+          const h = heading(agent, mx, my);
+          desiredX += h.x*1.2; desiredY += h.y*1.2; hasDesire=true; agent._rule = 'interposition';
         } else {
           // Primitive "errance" (adapted) : au repos (aucun fugitif attaqué à défendre), dérive
           // aléatoire comme les autres rôles inactifs — sans jamais trop s'éloigner du fugitif le
           // plus proche, le gardien "montant la garde" plutôt que de dériver indéfiniment.
-          const n = Math.sin(agent.wander+t*0.6)*0.6;
-          agent.angle += n*dt;
+          wander(agent, 0.8);
           const fu = nearest(agent,'fugitif');
           const leashRadius = perception*0.8;
           if(fu && fu.d > leashRadius){
@@ -533,152 +433,52 @@ export function updateAgents(
 
       if(agent.type==='neutre'){
         // Primitive "errance" (adapted) : marche aléatoire simplifiée, sans but.
-        const n = Math.sin(agent.wander+t*0.6)*0.6;
-        agent.angle += n*dt;
+        wander(agent, 0.8);
       }
 
       if(agent.type==='chasseur'){
-        if(agent._hunting && agent._target && !agent._fleeing){
+        if(agent._hunting && agent._target && !agent._fleeing && t >= (agent._pauseUntil ?? 0)){
           // Primitive "poursuivre" (established) sans limite de distance : contrairement au
           // mécanisme générique de relation (capé à perception), le chasseur ne perd jamais la
           // piste d'un fugitif repéré — cohérent avec la figure de l'agresseur acharné perçue
           // dans l'expérience originale (Heider & Simmel 1944), plutôt qu'une portée de
           // détection arbitraire.
           const fu = agent._target.a;
-          const dx = fu.x-agent.x, dy = fu.y-agent.y;
-          const d = Math.hypot(dx,dy)||1;
-          desiredX += (dx/d)*1.2; desiredY += (dy/d)*1.2; hasDesire=true;
+          const h = heading(agent, fu.x, fu.y);
+          desiredX += h.x*1.2; desiredY += h.y*1.2; hasDesire=true; agent._rule = 'poursuivre';
         } else {
           // Primitive "errance" (adapted) : sans poursuite active (aucun fugitif en scène, ou un
           // gardien défend contre lui — priorité à la survie), recherche/dérive plutôt que ligne
           // droite indéfinie.
-          const n = Math.sin(agent.wander+t*0.6)*0.6;
-          agent.angle += n*dt;
+          wander(agent, 0.8);
         }
       }
 
       // ================= COLONIE DE FOURMIS =================
       if(agent.type==='ouvriere' || agent.type==='eclaireuse'){
-        const isScout = agent.type==='eclaireuse';
-        const queen = queenRef;
-        agent._followingTrail = false;
-
-        // Primitive "fuir" (established, Dawkins & Krebs 1979) réutilisée telle quelle :
-        // un intrus détecté à proximité prend le pas sur le butinage, sans exception.
-        const intrusHit = nearestAgentBy(agent, o=>o.type==='intrus', perception*0.6);
-        const nearestIntrus = intrusHit ? intrusHit.a : null;
-        if(nearestIntrus){
-          const dx=agent.x-nearestIntrus.x, dy=agent.y-nearestIntrus.y;
+        // Un intrus en vue prend le pas sur le butinage ; sinon, voir behaviors/forager.ts.
+        const threat = sees(agent, nearestAgentBy(agent, o=>o.type==='intrus', perception*0.6));
+        if(threat){
+          const dx=agent.x-threat.x, dy=agent.y-threat.y;
           const d=Math.hypot(dx,dy)||1;
           desiredX += (dx/d)*2.2; desiredY += (dy/d)*2.2; hasDesire=true;
-        } else
-        if(agent._carryingFood){
-          // Primitive "grilleDistanceNid" (adapted) : descend le gradient de distance au nid
-          // calculé par BFS en tenant compte des murs — remplace la ligne droite comme boussole
-          // principale, capable de négocier un vrai labyrinthe à boucles. Repli sur l'intégration
-          // de trajet classique (Wehner & Srinivasan 1981) seulement si le champ est indisponible.
-          if(queen){
-            const smoothed = computeSmoothedGoalDirection(agent);
-            if(smoothed){
-              // Même lissage que la foule pour la sortie (voir computeSmoothedGoalDirection) :
-              // sans lui, le retour au nid rééchantillonnait un cap frais à chaque frame autour
-              // du cap courant, lui-même bruité par les évitements/contournements en chemin.
-              desiredX += smoothed.dx*1.8; desiredY += smoothed.dy*1.8; hasDesire=true;
-            } else {
-              const dx=queen.x-agent.x, dy=queen.y-agent.y;
-              const d=Math.hypot(dx,dy)||1;
-              desiredX += (dx/d)*0.6; desiredY += (dy/d)*0.6; hasDesire=true;
-            }
-            const dq = Math.hypot(queen.x-agent.x, queen.y-agent.y);
-            if(dq < TYPES.reine.radius + 14){
-              agent._carryingFood = false; // dépose la nourriture au nid
-            }
-          }
-          // Suivi de piste au retour : la fourmi chargée suit sa propre piste (déposée à l'aller
-          // en cherchant, ou celle du retour laissée par une autre) — c'est ce guide, pas la seule
-          // boussole interne, qui trace le chemin réellement praticable à travers un labyrinthe.
-          {
-            const sampleDist = pheromoneRange;
-            const angles = [agent.angle, agent.angle-0.7, agent.angle+0.7];
-            let bestA=agent.angle, bestV = Math.max(samplePheromone(pherSearch, agent.x, agent.y), samplePheromone(pherReturn, agent.x, agent.y));
-            for(const ang of angles){
-              const px = agent.x+Math.cos(ang)*sampleDist, py = agent.y+Math.sin(ang)*sampleDist;
-              const v = Math.max(samplePheromone(pherSearch,px,py), samplePheromone(pherReturn,px,py));
-              if(v>bestV){ bestV=v; bestA=ang; }
-            }
-            if(bestV > 0.02){
-              desiredX += Math.cos(bestA)*1.6; desiredY += Math.sin(bestA)*1.6; hasDesire=true;
-            }
-          }
-          // Primitive "deposerTrace" (established, Deneubourg et al. 1990) : renforce le chemin du retour.
-          // Une éclaireuse marque plus fort pour recruter les ouvrières vers sa découverte
-          // (signal de recrutement, cf. Beckers, Deneubourg & Goss 1992). On ne dépose pas trop
-          // près du nid : ce point de convergence de tous les retours saturerait artificiellement,
-          // créant un pic de concentration qui n'indique aucune direction utile vers une nourriture.
-          if(!queen || Math.hypot(agent.x-queen.x, agent.y-queen.y) > 40){
-            depositPheromone(pherReturn, agent.x, agent.y, (isScout?1.6:0.9)*dt);
-          }
+          agent._followingTrail = false; agent._rule = 'fuir';
         } else {
-          // Ramassage si une source de nourriture est à portée
-          for(const f of food){
-            const d = Math.hypot(agent.x-f.x, agent.y-f.y);
-            if(d < f.r && f.qty > 0){
-              f.qty -= 1;
-              agent._carryingFood = true;
-              agent.angle += Math.PI; // demi-tour immédiat vers le nid
-              hasDesire = true;
-              break;
-            }
-          }
-          if(!agent._carryingFood){
-            // Primitive "marquageExploration" (adapted, visualisation) : marque son passage en
-            // recherche, distinct de la piste de retour. N'influence pas encore le comportement
-            // des autres fourmis — pour l'instant purement informatif à l'écran.
-            depositPheromone(pherSearch, agent.x, agent.y, 0.5*dt);
-
-            if(isScout){
-              // Primitive "explorationScout" (adapted, Beckers, Deneubourg & Goss 1992 ;
-              // Franks & Richardson 2006) : ignore délibérément la piste de phéromone,
-              // explore le terrain de façon indépendante pour découvrir de nouvelles sources.
-              const n = Math.sin(agent.wander+t*1.1)*1.1;
-              agent.angle += n*dt;
-            } else {
-              // Primitive "suivreGradient" (established, Deneubourg et al. 1990) : échantillonne 3 directions
-              // sur la piste de retour (celle qui mène effectivement à une source connue).
-              const sampleDist = pheromoneRange;
-              const angles = [agent.angle, agent.angle-0.7, agent.angle+0.7];
-              let bestA = agent.angle, bestV = samplePheromone(pherReturn, agent.x, agent.y);
-              for(const ang of angles){
-                // Léger biais "s'éloigner du nid" : sans lui, le point de convergence de tous les
-                // retours près de la reine attire à tort les fourmis recrutées vers elle plutôt
-                // que vers la nourriture — la piste doit guider vers l'extérieur, pas vers le nid.
-                const px = agent.x+Math.cos(ang)*sampleDist, py = agent.y+Math.sin(ang)*sampleDist;
-                let v = samplePheromone(pherReturn, px, py);
-                if(queen && Math.hypot(px-queen.x,py-queen.y) > Math.hypot(agent.x-queen.x,agent.y-queen.y)) v *= 1.3;
-                if(v>bestV){ bestV=v; bestA=ang; }
-              }
-              if(bestV > 0.02){
-                desiredX += Math.cos(bestA)*1.6; desiredY += Math.sin(bestA)*1.6; hasDesire=true;
-                agent._followingTrail = true; // signal visuel : cette fourmi suit la piste d'une autre
-              } else {
-                // Primitive "errance" (adapted) : recherche aléatoire en l'absence de piste.
-                const n = Math.sin(agent.wander+t*0.7)*0.7;
-                agent.angle += n*dt;
-              }
-            }
-          }
+          const want = forage(agent, dt, {
+            queen: queenRef, nestRadius: TYPES.reine.radius, food, obstacles, sense: pheromoneRange, t,
+          });
+          if(want){ desiredX = want.x*2; desiredY = want.y*2; hasDesire = true; }
+          else { desiredX = Math.cos(agent.angle); desiredY = Math.sin(agent.angle); }
         }
       }
 
       if(agent.type==='soldat'){
         // Primitive "poursuivre" (adapted, Heider & Simmel 1944 + Reynolds 1987) réutilisée telle
         // quelle : le soldat n'a de rôle réel que s'il y a une menace à intercepter.
-        const intrusHit = nearestAgentBy(agent, o=>o.type==='intrus', perception);
-        const intrusTarget = intrusHit ? intrusHit.a : null;
+        const intrusTarget = sees(agent, nearestAgentBy(agent, o=>o.type==='intrus', perception*1.5));
         if(intrusTarget){
-          const dx=intrusTarget.x-agent.x, dy=intrusTarget.y-agent.y;
-          const d=Math.hypot(dx,dy)||1;
-          desiredX += (dx/d)*1.6; desiredY += (dy/d)*1.6; hasDesire=true;
+          const h = heading(agent, intrusTarget.x, intrusTarget.y);
+          desiredX += h.x*1.6; desiredY += h.y*1.6; hasDesire=true; agent._rule = 'defenseColonie';
         } else {
           // Garde rapprochée du nid en l'absence de menace : extrapolation directe du rôle
           // de garde déjà utilisé pour le gardien, aucune primitive scientifique dédiée.
@@ -686,8 +486,8 @@ export function updateAgents(
           if(queen){
             const dx=queen.x-agent.x, dy=queen.y-agent.y;
             const d=Math.hypot(dx,dy);
-            if(d>140){ desiredX += (dx/(d||1))*1.0; desiredY += (dy/(d||1))*1.0; hasDesire=true; }
-            else { const n = Math.sin(agent.wander+t*0.5)*0.5; agent.angle += n*dt; }
+            if(d>140){ const h = heading(agent, queen.x, queen.y); desiredX += h.x; desiredY += h.y; hasDesire=true; agent._rule = 'defenseColonie'; }
+            else { wander(agent, 0.8); }
           }
         }
       }
@@ -695,33 +495,30 @@ export function updateAgents(
       if(agent.type==='intrus'){
         // L'intrus traque les fourmis non-combattantes isolées ; sans cible, il erre (primitive
         // "errance", adapted). C'est ce qui donne au soldat quelque chose à intercepter.
-        const targetHit = nearestAgentBy(agent, o=>o.type==='ouvriere' || o.type==='eclaireuse' || o.type==='nourrice' || o.type==='fossoyeuse', perception);
-        const target = targetHit ? targetHit.a : null;
+        const target = sees(agent, nearestAgentBy(agent, o=>o.type==='ouvriere' || o.type==='eclaireuse' || o.type==='nourrice' || o.type==='fossoyeuse', perception));
         if(target){
           const dx=target.x-agent.x, dy=target.y-agent.y;
           const d=Math.hypot(dx,dy)||1;
-          desiredX += (dx/d)*1.3; desiredY += (dy/d)*1.3; hasDesire=true;
+          desiredX += (dx/d)*1.3; desiredY += (dy/d)*1.3; hasDesire=true; agent._rule = 'poursuivre';
         } else {
-          const n = Math.sin(agent.wander+t*0.5)*0.5;
-          agent.angle += n*dt;
+          wander(agent, 0.8);
         }
       }
 
       if(agent.type==='nourrice'){
         // Reste au nid pour s'occuper du couvain ; ne butine jamais.
-        const nourriceIntrusHit = nearestAgentBy(agent, o=>o.type==='intrus', perception*0.6);
-        const nearestIntrus = nourriceIntrusHit ? nourriceIntrusHit.a : null;
+        const nearestIntrus = sees(agent, nearestAgentBy(agent, o=>o.type==='intrus', perception*0.6));
         if(nearestIntrus){
           const dx=agent.x-nearestIntrus.x, dy=agent.y-nearestIntrus.y;
           const d=Math.hypot(dx,dy)||1;
-          desiredX += (dx/d)*2.2; desiredY += (dy/d)*2.2; hasDesire=true;
+          desiredX += (dx/d)*2.2; desiredY += (dy/d)*2.2; hasDesire=true; agent._rule = 'fuir';
         } else {
           const queen = queenRef;
           if(queen){
             const dx=queen.x-agent.x, dy=queen.y-agent.y;
             const d=Math.hypot(dx,dy);
-            if(d>60){ desiredX += (dx/(d||1))*1.0; desiredY += (dy/(d||1))*1.0; hasDesire=true; }
-            else { const n = Math.sin(agent.wander+t*0.4)*0.4; agent.angle += n*dt; }
+            if(d>60){ const h = heading(agent, queen.x, queen.y); desiredX += h.x; desiredY += h.y; hasDesire=true; agent._rule = 'soinCouvain'; }
+            else { wander(agent, 0.8); agent._rule = 'soinCouvain'; }
           }
         }
       }
@@ -732,7 +529,8 @@ export function updateAgents(
           const midden = getMidden();
           const dx=midden.x-agent.x, dy=midden.y-agent.y;
           const d=Math.hypot(dx,dy)||1;
-          desiredX += (dx/d)*1.6; desiredY += (dy/d)*1.6; hasDesire=true;
+          const h = heading(agent, midden.x, midden.y);
+          desiredX += h.x*1.6; desiredY += h.y*1.6; hasDesire=true; agent._rule = 'necrophorese';
           if(d < 20) agent._carryingCorpse = false; // dépose le corps sur la décharge
         } else {
           let nearestCorpse=null, bdC=Infinity;
@@ -743,7 +541,8 @@ export function updateAgents(
           if(nearestCorpse){
             const dx=nearestCorpse.x-agent.x, dy=nearestCorpse.y-agent.y;
             const d=Math.hypot(dx,dy)||1;
-            desiredX += (dx/d)*1.6; desiredY += (dy/d)*1.6; hasDesire=true;
+            const h = heading(agent, nearestCorpse.x, nearestCorpse.y);
+            desiredX += h.x*1.6; desiredY += h.y*1.6; hasDesire=true; agent._rule = 'necrophorese';
             if(d < 12){
               corpses = corpses.filter(c=>c!==nearestCorpse);
               agent._carryingCorpse = true;
@@ -751,15 +550,14 @@ export function updateAgents(
               hasDesire = true;
             }
           } else {
-            const n = Math.sin(agent.wander+t*0.7)*0.7;
-            agent.angle += n*dt;
+            wander(agent, 0.8);
           }
         }
       }
 
       if(agent.type==='reine'){
         // Primitive "roleStatique" (established, Bonabeau et al. 1996) : la reine ne se déplace pas.
-        desiredX = 0; desiredY = 0; hasDesire = false;
+        desiredX = 0; desiredY = 0; hasDesire = false; agent._rule = 'roleStatique';
         // Primitive "soinCouvain" (established, Wilson 1971 ; Robinson 1992) : les nourrices à
         // proximité accélèrent la production de nouvelles ouvrières, jusqu'à ×2.5 avec 3 nourrices.
         const nursesNearby = agents.filter(a=>a.type==='nourrice' && Math.hypot(a.x-agent.x,a.y-agent.y)<80).length;
@@ -779,17 +577,19 @@ export function updateAgents(
       if(!agent.isPanicking){
         forEachNearbyAgents(agent.x, agent.y, perception, other=>{
           if(other===agent) return;
-          const dx = other.x-agent.x, dy = other.y-agent.y;
+          const dx = wrapDx(other.x-agent.x), dy = wrapDy(other.y-agent.y);
           const d = Math.hypot(dx,dy);
           if(d>perception || d<1) return;
           let rel = relation(agent.type, other.type);
-          if(agent.type==='chasseur' && agent._fleeing && other.type==='fugitif') rel = 0;
+          if(agent.type==='chasseur' && !agent._fleeing) rel = 0;
           if(agent.type==='predateur' && other.type==='poisson') rel *= (agent._huntMotivation ?? 1);
           if(rel===0) return;
           const w = rel * (1 - d/perception) * (forceMag/12);
           desiredX += (dx/d)*w;
           desiredY += (dy/d)*w;
           hasDesire = true;
+          if(rel > 0) agent._rule = 'poursuivre';
+          else if(rel <= -1) agent._rule = 'fuir';
         });
       }
 
@@ -807,62 +607,10 @@ export function updateAgents(
         }
       }
 
-      // --- ÉCHAPPEMENT ANTI-BLOCAGE (adapted, algorithmes "Bug" — Lumelsky & Stepanov 1987) ---
-      // Tant qu'un échappement est actif, on ignore la recherche d'objectif habituelle (qui ne
-      // "voit" pas les murs) et on suit le contour de l'obstacle le plus proche, comme une main
-      // posée sur un mur, jusqu'à ce que la voie soit redevenue libre. Si aucun mur n'est proche,
-      // le blocage vient d'un embouteillage de foule (pas de géométrie à contourner) : on amplifie
-      // alors simplement la poussée déjà calculée vers l'objectif plutôt que de suivre un mur
-      // inexistant — un correctif distinct, la marche à suivre n'étant pas la même.
+      // Primitive "antiBlocage" (artifact) : pas de côté en cours, voir la détection plus bas.
       if(agent._escapeUntil && t < agent._escapeUntil){
-        // Fin anticipée sur vrai progrès (Bug2) : une fois assez éloigné du point de blocage,
-        // on considère le contournement réussi et on rend la main à la recherche d'objectif.
-        if(agent._escapeStartX!==undefined){
-          const escapedDist = Math.hypot(agent.x-agent._escapeStartX, agent.y-agent._escapeStartY!);
-          if(escapedDist > 45) agent._escapeUntil = 0;
-        }
-        // Boucle détectée (rotation cumulée ~ un tour complet) sans avoir progressé : certaines
-        // géométries locales (extrémité de mur, angle concave...) peuvent piéger le suivi de
-        // tangente malgré la poussée vers l'objectif ajoutée plus bas. Plutôt que d'attendre
-        // le délai de sécurité de 6s, on force l'essai dans l'autre sens dès qu'un tour complet
-        // est détecté, et on redémarre la fenêtre de progrès depuis la position actuelle.
-        if(agent._escapeUntil && Math.abs(agent._escapeAngleAccum||0) > 5.5){
-          agent._escapeSign = -(agent._escapeSign||1);
-          agent._escapeAngleAccum = 0;
-          agent._escapeStartX = agent.x; agent._escapeStartY = agent.y;
-        }
-      }
-      if(agent._escapeUntil && t < agent._escapeUntil){
-        let bdO=Infinity, obsCp=null;
-        for(const o of blockingObstacles){
-          const cp = closestPointOnWall(agent.x, agent.y, o.points);
-          const d = Math.hypot(agent.x-cp.x, agent.y-cp.y);
-          if(d<bdO){ bdO=d; obsCp=cp; }
-        }
-        if(obsCp && bdO < 60){
-          const nx = agent.x-obsCp.x, ny = agent.y-obsCp.y;
-          const nd = Math.hypot(nx,ny)||1;
-          const tx = -ny/nd, ty = nx/nd; // tangente au contour
-          const sign = agent._escapeSign || 1;
-          desiredX = tx*sign*2.0 + (nx/nd)*0.9;
-          desiredY = ty*sign*2.0 + (ny/nd)*0.9;
-          // Composante modérée vers l'objectif (direction déjà lissée, voir plus haut) en plus du
-          // pur suivi de tangente : près de l'EXTRÉMITÉ d'un mur (pas un long segment), le point
-          // "le plus proche" reste épinglé au même endroit tout autour, et le suivi de tangente pur
-          // peut orbiter indéfiniment autour de ce point plutôt que de finir par s'en écarter —
-          // observé en pratique (trajectoire en boucle près du bout d'un mur). Cette composante
-          // casse la symétrie circulaire sans dominer le contournement lui-même.
-          if(agent._smoothGoalDx !== undefined && agent._smoothGoalDy !== undefined){
-            desiredX += agent._smoothGoalDx*0.6; desiredY += agent._smoothGoalDy*0.6;
-          }
-          hasDesire = true;
-        } else if(hasDesire){
-          // Pas de mur à portée : embouteillage de foule. On pousse plus fort dans la direction
-          // déjà visée (sortie, refuge...) pour l'aider à se frayer un chemin dans la masse.
-          desiredX *= 2.2; desiredY *= 2.2;
-        } else {
-          agent._escapeUntil = 0;
-        }
+        desiredX = Math.cos(agent._escapeAngle!); desiredY = Math.sin(agent._escapeAngle!);
+        hasDesire = true; agent._rule = 'antiBlocage';
       }
 
       // --- MOTEUR ET DIRECTION ---
@@ -892,23 +640,18 @@ export function updateAgents(
         }
         const turnDelta = Math.max(-turnRate, Math.min(turnRate, diff));
         agent.angle += turnDelta;
-        // Cumul de rotation NETTE (signée, pas la somme des valeurs absolues) pendant un
-        // échappement actif : sert à détecter une boucle complétée plus bas. La valeur absolue
-        // confondrait un vrai tour complet avec un simple zigzag/bruit de collision, qui accumule
-        // aussi une grosse somme sans jamais vraiment tourner en rond (les virages en sens
-        // opposés s'annulent avec la version signée, mais pas avec la valeur absolue).
-        if(agent._escapeUntil && t < agent._escapeUntil){
-          agent._escapeAngleAccum = (agent._escapeAngleAccum||0) + turnDelta;
-        }
       }
 
-      let currentSpeed = speed * (agent.type==='chasseur'?1.08 : agent.type==='fugitif'?1.15 : agent.type==='predateur'?1.08 : agent.type==='poisson'?1.15 : agent.type==='ouvriere'?0.85 : agent.type==='eclaireuse'?1.05 : agent.type==='soldat'?0.95 : agent.type==='reine'?0 : 1.0);
+      let currentSpeed = speed * (agent.type==='chasseur'?1.08 : agent.type==='fugitif'?1.15-0.3*(agent._fatigue??0) : agent.type==='predateur'?1.08 : agent.type==='poisson'?1.15 : agent.type==='ouvriere'?0.85 : agent.type==='eclaireuse'?1.05 : agent.type==='soldat'?0.95 : agent.type==='reine'?0 : 1.0);
       if(agent._panicIntensity){
         // Proportionnel à l'intensité (qui retombe progressivement, voir plus haut) plutôt qu'un
         // ×1.8 fixe : un agent qui vient de fuir garde un peu d'élan un moment après être sorti
         // du danger, au lieu de retomber instantanément à vitesse normale.
-        currentSpeed *= 1 + 0.8*agent._panicIntensity;
+        // Un fugitif s'essouffle : un sprint sans fin le rendrait impossible à rattraper, et la
+        // bousculade n'arriverait jamais. Il récupère en quelques secondes de calme.
+        currentSpeed *= 1 + 0.8*agent._panicIntensity*(1 - 0.9*(agent._fatigue ?? 0));
       }
+      if(agent.type==='fugitif') agent._fatigue = Math.max(0, Math.min(1, (agent._fatigue ?? 0) + (agent.isPanicking ? dt/4 : -dt/5)));
       if(agent.type==='predateur' && agent._preyDist! < 45){
         // Primitive "sursautAttaque" (established, Domenici & Blake 1997 — "fast-start"/C-start
         // des poissons prédateurs) : accélération brève réservée à l'attaque finale à courte
@@ -922,20 +665,7 @@ export function updateAgents(
         // qui rendrait le contact anodin.
         currentSpeed *= 1.7;
       }
-      if(agent.type==='pieton'){
-        // Primitive "congestionRalentissement" (established, Helbing, Farkas & Vicsek 2000 —
-        // "faster-is-slower") : plus les piétons sont tassés localement, plus la vitesse
-        // effective chute — c'est ce mécanisme, pas la panique elle-même, qui crée l'embouteillage
-        // paradoxal à un goulot d'étranglement.
-        let crowdCount = 0;
-        forEachNearbyAgents(agent.x, agent.y, 18, other=>{
-          if(other===agent || other.type!=='pieton') return;
-          if(Math.hypot(other.x-agent.x, other.y-agent.y) < 18) crowdCount++;
-        });
-        // Plancher à 20% de la vitesse normale : sans lui, une masse assez dense ralentit vers
-        // zéro sans jamais littéralement s'arrêter, ce qui devient indiscernable d'un vrai blocage.
-        currentSpeed *= Math.max(0.2, 1 / (1 + crowdCount*congestionStrength));
-      }
+      if(agent._pauseUntil && t < agent._pauseUntil) currentSpeed *= 0.25;
       agent._lastSpeed = currentSpeed;
 
       agent.x += Math.cos(agent.angle)*currentSpeed*dt;
@@ -946,67 +676,15 @@ export function updateAgents(
         if(selectedTrail.length>500) selectedTrail.shift();
       }
 
-      // --- ANTI-BLOCAGE : si l'agent veut avancer mais ne progresse pas (interblocage), on le débloque ---
-      // Primitive "antiBlocage" (adapted, Lumelsky & Stepanov 1987 — algorithmes "Bug") : détecte
-      // le blocage et déclenche le suivi de contour défini plus haut, tant qu'il n'est pas déjà actif.
-      agent._stuckTimer = (agent._stuckTimer||0) + dt;
-      if(agent._stuckTimer > 0.5){
-        const inEscape = !!(agent._escapeUntil && t < agent._escapeUntil);
-        // Progrès réel vers l'objectif (champ de distance) quand disponible, pas seulement le
-        // déplacement brut — dans une foule dense, un agent bousculé par ses voisins se déplace
-        // de plusieurs unités sans jamais avancer vers la sortie ; le déplacement brut seul
-        // masquait ce blocage et empêchait le contournement (ci-dessous) de jamais s'activer.
-        // Seuil relatif à la vitesse courante (déjà réduite par la congestion légitime), pas un
-        // chiffre fixe : sans ça, une foule dense mais qui avance normalement (juste ralentie)
-        // se fait passer pour bloquée en permanence, dès que la congestion réduit sa vitesse.
-        const expectedProgress = Math.max(1, (agent._lastSpeed ?? 0) * 0.5 * 0.15);
-        const goalDist = sampleGoalDistance(agent.x, agent.y);
-        let stuck: boolean;
-        if(goalDist >= 0){
-          const lastGoalDist = agent._lastCheckGoalDist ?? goalDist;
-          stuck = (lastGoalDist - goalDist) < expectedProgress;
-        } else {
-          stuck = Math.hypot(agent.x-agent._lastCheckX, agent.y-agent._lastCheckY) < expectedProgress;
-        }
-        agent._lastCheckGoalDist = goalDist >= 0 ? goalDist : undefined;
-        // Blocage persistant (plusieurs vérifications de suite), pas une seule fenêtre isolée :
-        // dans une foule dense, le progrès sur 0.5s oscille beaucoup à cause de la bousculade
-        // (collisions entre voisins), même quand la tendance de fond avance bien — une fenêtre
-        // isolée sous le seuil ne veut rien dire, un agent réellement bloqué l'est sur plusieurs
-        // vérifications d'affilée. Remis à zéro pendant un échappement déjà actif (qui ne
-        // progresse pas vers l'objectif par nature, suivant le contour du mur) pour ne pas
-        // ré-enchaîner un nouvel échappement dès la fin du précédent.
-        agent._stuckStreak = (!inEscape && stuck) ? (agent._stuckStreak||0) + 1 : 0;
-        if(hasDesire && agent._stuckStreak >= 4 && !inEscape){
-          // Déclenche un échappement soutenu (suivi de contour), pas juste un coup de volant :
-          // sinon la recherche d'objectif, recalculée dès la frame suivante, annule le correctif.
-          // Principe Bug2 (Lumelsky & Stepanov 1987) : on ne sort du suivi de contour que sur un
-          // vrai progrès mesuré, pas sur un minuteur arbitraire qui peut couper court en plein
-          // virage d'un couloir complexe — le délai ci-dessous n'est qu'un filet de sécurité.
-          agent._escapeUntil = t + 6;
-          agent._escapeStartX = agent.x; agent._escapeStartY = agent.y;
-          agent._escapeAngleAccum = 0;
-          // Sens de contournement : suit la tangente qui rapproche le plus de l'objectif (champ de
-          // distance) plutôt qu'un tirage à pile ou face — sinon un contournement sur deux part
-          // brièvement dans le mauvais sens avant de se corriger. Repli sur le tirage aléatoire si
-          // aucun mur à portée ou aucun champ de distance disponible pour ce scénario.
-          agent._escapeSign = rand()<0.5 ? -1 : 1;
-          let bdSign=Infinity, obsCpSign=null as Point | null;
-          for(const o of blockingObstacles){
-            const cp = closestPointOnWall(agent.x, agent.y, o.points);
-            const d = Math.hypot(agent.x-cp.x, agent.y-cp.y);
-            if(d<bdSign){ bdSign=d; obsCpSign=cp; }
-          }
-          if(obsCpSign){
-            const nx = agent.x-obsCpSign.x, ny = agent.y-obsCpSign.y;
-            const nd = Math.hypot(nx,ny)||1;
-            const tx = -ny/nd, ty = nx/nd;
-            const dPlus = sampleGoalDistance(agent.x+tx*30, agent.y+ty*30);
-            const dMinus = sampleGoalDistance(agent.x-tx*30, agent.y-ty*30);
-            if(dPlus>=0 && dMinus>=0 && dPlus!==dMinus){
-              agent._escapeSign = dPlus < dMinus ? 1 : -1;
-            }
-          }
+      // Primitive "antiBlocage" (artifact) : l'itinéraire évite déjà les murs (navigate.ts), reste le
+      // cas de deux agents nez à nez ou d'un recoin. Qui veut avancer et n'a presque pas bougé
+      // depuis deux secondes fait un court pas de côté.
+      agent._stuckTimer += dt;
+      if(agent._stuckTimer > 2){
+        const moved = Math.hypot(agent.x-agent._lastCheckX, agent.y-agent._lastCheckY);
+        if(hasDesire && currentSpeed > 0 && moved < currentSpeed*0.25){
+          agent._escapeUntil = t + 0.7;
+          agent._escapeAngle = Math.atan2(desiredY, desiredX) + (rand()<0.5 ? -1 : 1)*(1.4 + rand());
         }
         agent._lastCheckX = agent.x; agent._lastCheckY = agent.y;
         agent._stuckTimer = 0;
@@ -1047,20 +725,18 @@ export function updateAgents(
       totalEvacuated += toEvacuate.length;
     }
 
-    // Primitive "naissanceProie" (established, Verhulst 1838 croissance logistique ; terme de
-    // reproduction des proies dans Lotka 1925 / Volterra 1926) : natalité activable/paramétrable.
-    // Exclusive au scénario Poisson — Heider-Simmel reste une démonstration minimale, sans écologie.
+    // Primitive "naissanceProie" (Verhulst 1838) : natalité logistique r·N·(1 − N/K). Presque nulle
+    // pour un banc décimé, maximale à mi-capacité, nulle à saturation. birthRate est ce maximum, en
+    // naissances par seconde. Sans limite, il ne reste que la croissance exponentielle r·N.
     if(popDynamicsMode && scenario==='poisson'){
-      const preyType = 'poisson';
-      birthAccumulator += dt;
-      if(birthAccumulator > 1){
-        birthAccumulator = 0;
-        const preyCount = agents.filter(a=>a.type===preyType).length;
-        if((noCapacityLimit || preyCount < carryingCapacity) && preyCount > 0 && rand() < birthRate){
-          const parent = agents.filter(a=>a.type===preyType)[Math.floor(rand()*preyCount)];
-          addAgent(preyType, parent.x + (rand()-0.5)*30, parent.y + (rand()-0.5)*30);
-          totalBirths++;
-        }
+      const prey = agents.filter(a=>a.type==='poisson');
+      const x = prey.length/Math.max(1, carryingCapacity);
+      birthAccumulator += dt * birthRate * (noCapacityLimit ? 2*x : Math.max(0, 4*x*(1-x)));
+      while(birthAccumulator >= 1 && prey.length > 0){
+        birthAccumulator -= 1;
+        const parent = prey[Math.floor(rand()*prey.length)];
+        addAgent('poisson', parent.x + (rand()-0.5)*30, parent.y + (rand()-0.5)*30);
+        totalBirths++;
       }
     }
 
@@ -1079,7 +755,7 @@ export function updateAgents(
         forEachNearbyAgents(a.x, a.y, COLLISION_SEARCH_RADIUS, other=>{
           if(other._gidx! <= a._gidx!) return; // ordre stable de la grille : chaque paire traitée une fois
           const b = other;
-          const dx=b.x-a.x, dy=b.y-a.y;
+          const dx=wrapDx(b.x-a.x), dy=wrapDy(b.y-a.y);
           let d=Math.hypot(dx,dy);
           const minD = TYPES[a.type].radius + TYPES[b.type].radius + 2;
           if(d<minD){
@@ -1098,7 +774,7 @@ export function updateAgents(
                 let neighborCount = 0;
                 forEachNearbyAgents(prey.x, prey.y, 45, other2=>{
                   if(other2===prey || other2.type!=='poisson') return;
-                  if(Math.hypot(other2.x-prey.x, other2.y-prey.y) < 45) neighborCount++;
+                  if(Math.hypot(wrapDx(other2.x-prey!.x), wrapDy(other2.y-prey!.y)) < 45) neighborCount++;
                 });
                 const captureProb = 1 / (1 + neighborCount*confusionStrength);
                 if(rand() < captureProb){
@@ -1138,6 +814,8 @@ export function updateAgents(
                 fugitifAgent.y += (pdy/pd)*SHOVE_DIST;
                 fugitifAgent.angle = Math.atan2(pdy/pd, pdx/pd);
                 fugitifAgent._stumbleUntil = t + 0.4;
+                // Le chasseur marque un temps après son coup : le fugitif a une vraie chance de repartir.
+                chasseurAgent._pauseUntil = t + 2.5;
               }
             }
             if(d<0.0001){ d=0.0001; }

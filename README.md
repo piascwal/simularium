@@ -9,26 +9,31 @@ moteur :
 
 - **Heider-Simmel** — la ré-interprétation de l'expérience de 1944 : on prête
   spontanément des intentions à de simples formes géométriques en mouvement.
-- **Colonie de fourmis** — intelligence collective via phéromones, castes et
-  division du travail (recrutement, retour au nid par BFS, nécrophorèse...).
+- **Colonie de fourmis** — intelligence collective via phéromones, mémoire de
+  route et division du travail (recrutement, exploration, nécrophorèse...).
 - **Banc de poissons** — auto-organisation façon *boids* (cohésion,
   alignement, séparation) avec prédation et effet de confusion du prédateur.
-- **Foule humaine** — panique, effet de harde, et l'embouteillage paradoxal
-  d'une sortie qu'on veut atteindre trop vite (*faster-is-slower*).
+- **Foule humaine** — modèle de force sociale de Helbing, Farkas & Vicsek
+  (2000) : devant une porte étroite, se presser ne fait presque rien gagner.
 
 ## Le mélange science / jeu
 
 Chaque comportement activable dans l'interface est répertorié comme une
 « primitive » et étiqueté selon sa provenance :
 
-- **Établi** — comportement documenté dans la littérature (éthologie,
-  psychologie sociale, dynamique des foules), avec sa référence.
-- **Adapté / extrapolé** — inspiré d'un principe réel mais simplifié ou
-  recombiné pour la simulation.
-- **Artefact technique** — un correctif purement mécanique (anti-blocage,
-  rebond aux bords...) sans prétention scientifique.
+- **Découverte scientifique** — la règle codée est celle d'une étude publiée,
+  citée avec son lien (force sociale, réponse de Weber à une piste, fuite
+  devant ce qui grossit...).
+- **Adapté pour la simulation** — souvent un phénomène réel, mais une règle
+  simplifiée ou choisie pour l'écran.
+- **Astuce technique** — nécessaire au moteur (contournement des murs, bords...),
+  sans prétention scientifique.
 
-Cette étiquette est visible directement dans le menu de chaque scénario.
+Le statut porte sur la règle codée, pas sur le phénomène qui l'inspire. Il
+s'affiche en direct sous chaque sous-titre de la scène, dans la fiche d'un agent
+observé, et dans le panneau « Comprendre », où chaque règle sépare ce qui a été
+découvert de ce que fait réellement Simularium. Le catalogue est dans
+`src/core/primitives.ts`.
 
 ## Utiliser Simularium
 
@@ -98,7 +103,9 @@ exige la même signature pour accepter une mise à jour).
 Le monolithe d'origine est découpé en trois couches :
 
 - **`src/core/`** — moteur de simulation pur, aucune dépendance au DOM
-  (agents, scénarios, grilles de phéromones/Conway, distance au nid...).
+  (agents, scénarios, grilles de phéromones/Conway, champs de distances...).
+  `behaviors/` contient les deux comportements les plus riches : le butinage
+  (`forager.ts`) et la foule (`crowd.ts`).
   C'est cette propriété qui permet à Capacitor de réutiliser le même code
   sans changement.
 - **`src/render/`** — dessin sur le `<canvas>`, lecture seule vis-à-vis de
@@ -115,7 +122,9 @@ Le monolithe d'origine est découpé en trois couches :
   entre les trois couches ci-dessus.
 
 Le projet est en TypeScript strict partout, `main.ts` compris
-(`npm run typecheck`).
+(`npm run typecheck`). `npm test` fait tourner les simulations sans navigateur et
+vérifie leurs comportements visibles : nourriture rapportée malgré des murs, salle
+évacuée, alarme contournée...
 
 ## Licence
 

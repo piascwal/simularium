@@ -21,7 +21,17 @@ interface AgentGridState<T extends SpatialAgent> {
 
 let agentGridState: AgentGridState<SpatialAgent> | null = null;
 
-export function buildAgentGrid<T extends SpatialAgent>(agents: T[], worldW: number, worldH: number): void {
+// Monde sans bord : les voisins se voient aussi à travers la couture. all sert alors aux requêtes
+// trop larges pour la grille.
+let wrapW = 0, wrapH = 0;
+let all: SpatialAgent[] = [];
+
+// Écart le plus court entre deux abscisses (ou ordonnées) dans un monde refermé sur lui-même.
+export function wrapDx(d: number): number { return wrapW ? d - wrapW * Math.round(d / wrapW) : d; }
+export function wrapDy(d: number): number { return wrapH ? d - wrapH * Math.round(d / wrapH) : d; }
+
+export function buildAgentGrid<T extends SpatialAgent>(agents: T[], worldW: number, worldH: number, wrap = false): void {
+  wrapW = wrap ? worldW : 0; wrapH = wrap ? worldH : 0; all = agents;
   const cols = Math.max(1, Math.ceil(worldW / AGENT_CELL));
   const rows = Math.max(1, Math.ceil(worldH / AGENT_CELL));
   const buckets = new Map<number, T[]>();
@@ -45,6 +55,21 @@ export function buildAgentGrid<T extends SpatialAgent>(agents: T[], worldW: numb
 // Rectangle englobant, pas un vrai disque : à l'appelant de refaire le test de distance exact.
 export function forEachNearby<T extends SpatialAgent>(x: number, y: number, radius: number, cb: (other: T) => void): void {
   if (!agentGridState) return;
+  if (wrapW) {
+    if (2 * radius >= Math.min(wrapW, wrapH)) { for (const o of all) cb(o as T); return; }
+    for (const ox of [0, x < radius ? wrapW : x > wrapW - radius ? -wrapW : 0]) {
+      for (const oy of [0, y < radius ? wrapH : y > wrapH - radius ? -wrapH : 0]) {
+        scan(x + ox, y + oy, radius, cb);
+        if (y >= radius && y <= wrapH - radius) break;
+      }
+      if (x >= radius && x <= wrapW - radius) break;
+    }
+    return;
+  }
+  scan(x, y, radius, cb);
+}
+
+function scan<T extends SpatialAgent>(x: number, y: number, radius: number, cb: (other: T) => void): void {
   const { cols, rows, buckets } = agentGridState as AgentGridState<T>;
   const minGx = Math.max(0, Math.floor((x - radius) / AGENT_CELL));
   const maxGx = Math.min(cols - 1, Math.floor((x + radius) / AGENT_CELL));
@@ -70,6 +95,15 @@ export function nearestBy<T extends SpatialAgent>(
   maxRadius?: number,
 ): { a: T; d: number } | null {
   if (!agentGridState) return null;
+  if (wrapW) {
+    let near: T | null = null, nd = maxRadius ?? Infinity;
+    for (const o of all as T[]) {
+      if (o === agent || !match(o)) continue;
+      const d = Math.hypot(wrapDx(o.x - agent.x), wrapDy(o.y - agent.y));
+      if (d < nd) { nd = d; near = o; }
+    }
+    return near ? { a: near, d: nd } : null;
+  }
   const { cols, rows, buckets } = agentGridState as AgentGridState<T>;
   const cx = Math.min(cols - 1, Math.max(0, Math.floor(agent.x / AGENT_CELL)));
   const cy = Math.min(rows - 1, Math.max(0, Math.floor(agent.y / AGENT_CELL)));

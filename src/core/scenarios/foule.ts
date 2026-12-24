@@ -7,7 +7,7 @@ export const types: Record<string, AgentTypeDef> = {
 export const sliderDefaults: ScenarioSliderDefaults = {
   perception: 180,
   force: 12,
-  speed: 45,
+  speed: 26, // 1,5 m/s, un pas décidé (PX_PER_M),
   panicRadius: 140,
   avoidance: 30,
 };
