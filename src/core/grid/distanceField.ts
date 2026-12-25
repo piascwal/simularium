@@ -1,4 +1,4 @@
-import { DIST_CELL } from '../constants';
+import { DIST_CELL, DIST_MAX_CELLS } from '../constants';
 import { closestPointOnSegment } from './geometry';
 import type { Obstacle, Point } from '../types';
 
@@ -15,12 +15,12 @@ export interface DistanceField {
 }
 
 export interface FieldOptions {
+  clearance?: number; // demi-largeur du corps qui doit passer
   cell?: number;
   // Surcoût local (1 = normal) : permet de contourner une zone dangereuse sans l'interdire.
   cost?: (x: number, y: number) => number;
 }
 
-const CLEARANCE = 5;    // place minimale entre le centre d'une case praticable et un mur
 const WALL_COMFORT = 16; // en deçà, longer le mur coûte plus cher : on arrondit les angles
 
 // Tas binaire minimal (clé, case), le front d'onde du fast marching.
@@ -58,10 +58,11 @@ class Heap {
 }
 
 export function computeDistanceField(
-  sources: Point[], worldW: number, worldH: number, obstacles: Obstacle[], opts: FieldOptions = {},
+  sources: (Point & { r?: number })[], worldW: number, worldH: number, obstacles: Obstacle[], opts: FieldOptions = {},
 ): DistanceField | null {
   if (!sources.length || worldW <= 0 || worldH <= 0) return null;
-  const cell = opts.cell ?? DIST_CELL;
+  const cell = opts.cell ?? Math.max(DIST_CELL, Math.sqrt((worldW * worldH) / DIST_MAX_CELLS));
+  const clearance = opts.clearance ?? 5.5;
   const cols = Math.max(1, Math.ceil(worldW / cell)), rows = Math.max(1, Math.ceil(worldH / cell));
   const n = cols * rows;
 
@@ -94,6 +95,17 @@ export function computeDistanceField(
     gap[i] = Infinity; // le but reste praticable, même avec un mur tracé dessus
     dist[i] = 0;
     heap.push(0, i);
+    // Un but étendu (sortie) s'atteint par n'importe quel côté dégagé, même si un mur en couvre le
+    // centre.
+    const reach = Math.floor((src.r ?? 0) * 0.8 / cell);
+    for (let dy = -reach; dy <= reach; dy++) {
+      for (let dx = -reach; dx <= reach; dx++) {
+        const nx = gx + dx, ny = gy + dy, d = Math.hypot(dx, dy) * cell;
+        if (nx < 0 || ny < 0 || nx >= cols || ny >= rows || d > reach * cell) continue;
+        const j = ny * cols + nx;
+        if (gap[j] >= clearance && d < dist[j]) { dist[j] = d; heap.push(d, j); }
+      }
+    }
   }
   const at = (gx: number, gy: number) => (gx < 0 || gy < 0 || gx >= cols || gy >= rows ? Infinity : dist[gy * cols + gx]);
   while (heap.size) {
@@ -105,7 +117,7 @@ export function computeDistanceField(
       const nx = gx + (k === 0 ? 1 : k === 1 ? -1 : 0), ny = gy + (k === 2 ? 1 : k === 3 ? -1 : 0);
       if (nx < 0 || ny < 0 || nx >= cols || ny >= rows) continue;
       const j = ny * cols + nx;
-      if (done[j] || gap[j] < CLEARANCE) continue;
+      if (done[j] || gap[j] < clearance) continue;
       let cost = gap[j] < WALL_COMFORT ? 1 + 1.5 * (1 - gap[j] / WALL_COMFORT) : 1;
       if (opts.cost) cost *= opts.cost((nx + 0.5) * cell, (ny + 0.5) * cell);
       const f = cost * cell;
@@ -137,9 +149,12 @@ export function computeDistanceField(
 
 function nearestReached(f: DistanceField, x: number, y: number): number {
   const gx = Math.min(f.cols - 1, Math.max(0, Math.floor(x / f.cell))), gy = Math.min(f.rows - 1, Math.max(0, Math.floor(y / f.cell)));
+  // Un corps pressé contre un mur déborde des cases praticables : on cherche jusqu'à 8 px, moins que
+  // l'épaisseur du plus fin des murs.
+  const ring = Math.max(1, Math.floor(8 / f.cell));
   let best = -1, bd = Infinity;
-  for (let dy = -1; dy <= 1; dy++) {
-    for (let dx = -1; dx <= 1; dx++) {
+  for (let dy = -ring; dy <= ring; dy++) {
+    for (let dx = -ring; dx <= ring; dx++) {
       const nx = gx + dx, ny = gy + dy;
       if (nx < 0 || ny < 0 || nx >= f.cols || ny >= f.rows || f.dist[ny * f.cols + nx] === Infinity) continue;
       const d = Math.hypot((nx + 0.5) * f.cell - x, (ny + 0.5) * f.cell - y);

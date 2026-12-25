@@ -30,5 +30,5 @@ export function maybeRecomputeExitField(
         return c;
       }
     : undefined;
-  exitFields = isFouleScenario ? exits.map((e) => computeDistanceField([e], worldW, worldH, obstacles, { cost })) : [];
+  exitFields = isFouleScenario ? exits.map((e) => computeDistanceField([e], worldW, worldH, obstacles, { cost, clearance: 4.5 })) : [];
 }

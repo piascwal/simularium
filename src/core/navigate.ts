@@ -1,6 +1,5 @@
 import { closestPointOnSegment } from './grid/geometry';
 import { computeDistanceField, flowAt } from './grid/distanceField';
-import { DIST_CELL } from './constants';
 import { randn } from './rng';
 import type { Agent } from './agent';
 import type { Obstacle, Point } from './types';
@@ -38,7 +37,7 @@ export function headingTo(agent: Agent, target: Point, walls: Obstacle[], t: num
   let nav = agent._nav;
   if (!nav || t - nav.t > REFRESH || t < nav.t) {
     // Case élargie sur les très grands mondes : le coût d'un recalcul reste borné.
-    const cell = Math.max(DIST_CELL, Math.sqrt((worldW * worldH) / 16000));
+    const cell = Math.max(4, Math.sqrt((worldW * worldH) / 16000));
     nav = agent._nav = { t, field: computeDistanceField([target], worldW, worldH, walls, { cell }) };
   }
   return flowAt(nav.field, agent.x, agent.y) ?? { x: dx / d, y: dy / d };
