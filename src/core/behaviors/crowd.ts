@@ -92,9 +92,15 @@ export function stepCrowd(agents: Agent[], radiusOf: (a: Agent) => number, dt: n
     let e = a._exit === undefined ? null : exitFlow(a._exit, a.x, a.y);
     a._rule = panic > 0.05 ? 'alarmeFoule' : 'forceSociale';
     if (!e) {
-      // Aucune issue accessible : on s'écarte de l'alarme, sinon on tourne en rond sans presser.
-      if (alarm && da < p.panicRadius) e = { x: (a.x - alarm.x) / (da || 1), y: (a.y - alarm.y) / (da || 1) };
-      else { wanderTurn(a, dt, 0.9); e = { x: Math.cos(a.angle), y: Math.sin(a.angle) }; v0 *= 0.45; a._rule = 'errance'; }
+      // Aucune issue accessible : on s'écarte de l'alarme, de moins en moins vite à mesure qu'elle
+      // s'éloigne, sinon on tourne en rond sans presser. Pousser à fond écraserait tout le monde
+      // contre le mur opposé.
+      a._rule = 'sansIssue';
+      if (alarm && da < p.panicRadius) {
+        e = { x: (a.x - alarm.x) / (da || 1), y: (a.y - alarm.y) / (da || 1) };
+        v0 *= 1 - da / p.panicRadius;
+      }
+      else { wanderTurn(a, dt, 0.9); e = { x: Math.cos(a.angle), y: Math.sin(a.angle) }; v0 *= 0.45; }
     } else {
       if (!p.exitRemovesAgents) v0 *= Math.max(0, Math.min(1, (exitDistanceTo(a._exit!, a.x, a.y) - packRadius) / 40));
     }
@@ -136,11 +142,17 @@ export function stepCrowd(agents: Agent[], radiusOf: (a: Agent) => number, dt: n
           ax[i] += f * ny; ay[i] -= f * nx;
         }
       };
-      for (const o of w.walls) {
+      // Des traits qui se chevauchent forment un seul mur : dans une même direction (à 60° près), seul
+      // le plus proche pousse, sinon repasser sur un mur doublerait sa force et boucherait les passages.
+      const near = w.walls.map((o) => {
         const c = closestPointOnWall(a.x, a.y, o.points);
         const dx = a.x - c.x, dy = a.y - c.y, d = Math.hypot(dx, dy) || 1e-4;
-        push(dx / d, dy / d, d - o.thickness - w.r);
-      }
+        return { nx: dx / d, ny: dy / d, gap: d - o.thickness - w.r };
+      }).sort((m, n) => m.gap - n.gap);
+      near.forEach((m, k) => {
+        for (let q = 0; q < k; q++) if (near[q].nx * m.nx + near[q].ny * m.ny > 0.5) return;
+        push(m.nx, m.ny, m.gap);
+      });
       if (!p.wrap) {
         if (a.x < 40) push(1, 0, a.x - w.r);
         if (p.worldW - a.x < 40) push(-1, 0, p.worldW - a.x - w.r);
@@ -176,7 +188,7 @@ export function stepCrowd(agents: Agent[], radiusOf: (a: Agent) => number, dt: n
     // Garde-fou : jamais à l'intérieur d'un mur, même après un tracé posé sur la foule.
     for (const o of p.obstacles) {
       const c = closestPointOnWall(a.x, a.y, o.points);
-      const dx = a.x - c.x, dy = a.y - c.y, d = Math.hypot(dx, dy) || 1e-4, min = o.thickness + w.r * 0.6;
+      const dx = a.x - c.x, dy = a.y - c.y, d = Math.hypot(dx, dy) || 1e-4, min = o.thickness + w.r * 0.9;
       if (d < min) { a.x += (dx / d) * (min - d); a.y += (dy / d) * (min - d); }
     }
     if (p.wrap) { a.x = (a.x + p.worldW) % p.worldW; a.y = (a.y + p.worldH) % p.worldH; }

@@ -62,11 +62,13 @@ export function narrate({ scenario, agents, t, corpses }: NarrationInput): Narra
   }
 
   if (agents.length === 0) return null;
+  const trapped = agents.filter((a) => a._rule === 'sansIssue').length;
+  if (trapped === agents.length) return { seen: 'Ils sont enfermés.', rule: 'Aucun passage assez large ne mène à une sortie.', basis: 'sansIssue' };
   const jammed = agents.filter((a) => a._lastSpeed !== undefined && a._lastSpeed < 0.35 * (a._wantedSpeed ?? 0)).length;
   const blocked = jammed >= 5 && jammed > agents.length * 0.25;
-  if (blocked && panicking > 0) return { seen: 'Ils s’écrasent à la porte.', rule: `${jammed} piétons poussent sans avancer : les corps serrés frottent et se bloquent.`, basis: 'goulot' };
+  if (blocked && panicking > 0) return { seen: 'Ils s’écrasent au goulot.', rule: `${jammed} piétons poussent sans avancer : les corps serrés frottent et se bloquent.`, basis: 'goulot' };
   if (panicking > 0) return { seen: 'La panique gagne.', rule: `${plural(panicking, 'piéton presse', 'piétons pressent')} le pas et ${panicking > 1 ? 's’écartent' : 's’écarte'} de l’alarme.`, basis: 'alarmeFoule' };
   if (blocked) return { seen: 'Ça bouchonne.', rule: `${jammed} piétons voudraient avancer et sont retenus par ceux qui les entourent.`, basis: 'forceSociale' };
-  if (!agents.some((a) => a._rule === 'forceSociale')) return { seen: 'Ils tournent en rond.', rule: 'Aucune sortie n’est accessible.', basis: 'errance' };
+  if (trapped > 0) return { seen: 'Certains n’ont pas d’issue.', rule: `${plural(trapped, 'piéton est coupé', 'piétons sont coupés')} de toute sortie par les murs, les autres évacuent.`, basis: 'sansIssue' };
   return { seen: 'Ils gagnent la sortie.', rule: 'Chacun avance vers la sortie en gardant ses distances.', basis: 'forceSociale' };
 }

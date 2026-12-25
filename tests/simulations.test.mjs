@@ -111,7 +111,50 @@ test('sans issue, la foule ne s’écrase pas contre un mur', () => {
   for (let i = 0; i < 20; i++) add(s, 'pieton', 60 + rand() * 180, 60 + rand() * 280);
   prepare(s);
   run(s, 20);
-  assert.ok(s.agents.every((a) => a._rule === 'errance' && a.x < 300));
+  assert.ok(s.agents.every((a) => a._rule === 'sansIssue' && a.x < 300));
+});
+
+test('sans issue, une alarme éloigne la foule sans l’écraser contre le mur opposé', () => {
+  seedRng(6);
+  const s = scene('foule', 400, 400, { obstacles: [wall(8, [300, -50], [300, 450])], exits: [{ x: 370, y: 200, r: 22 }], alarms: [{ x: 150, y: 200, r: 10 }] });
+  for (let i = 0; i < 30; i++) add(s, 'pieton', 60 + rand() * 180, 60 + rand() * 280);
+  prepare(s);
+  run(s, 20);
+  assert.ok(s.agents.every((a) => a._rule === 'sansIssue' && a.x < 300));
+  let overlap = 0;
+  for (const a of s.agents) for (const b of s.agents) if (a.id < b.id) overlap = Math.max(overlap, 10 - Math.hypot(a.x - b.x, a.y - b.y));
+  assert.ok(overlap < 2, `chevauchement ${overlap}`);
+});
+
+test('la foule emprunte un couloir sinueux à peine plus large qu’un corps, jusqu’à une sortie à demi murée', () => {
+  seedRng(7);
+  // Couloir de 13 à 15 px entre deux traits parallèles, comme on en dessine au doigt sur un téléphone.
+  const bend = (dx) => Array.from({ length: 25 }, (_, i) => [180 + dx + 14 * Math.sin(i / 4), 160 + i * 10]);
+  const s = scene('foule', 360, 600, {
+    obstacles: [
+      wall(8, [-20, 160], ...bend(-15.5)), wall(8, ...bend(15.5), [380, 400]), wall(8, bend(15.5)[0], [380, 160]),
+      wall(8, [155, 470], [205, 470]),
+    ],
+    exits: [{ x: 180, y: 470, r: 22 }],
+    alarms: [{ x: 260, y: 200, r: 10 }],
+  });
+  for (let i = 0; i < 25; i++) add(s, 'pieton', 40 + rand() * 280, 20 + rand() * 110);
+  prepare(s);
+  run(s, 60, (w) => w.totalEvacuated === 25);
+  assert.equal(s.totalEvacuated, 25);
+});
+
+test('un mur dessiné en deux traits superposés ne pousse pas deux fois', () => {
+  const travel = (copies) => {
+    seedRng(8);
+    const s = scene('foule', 400, 200, { exits: [{ x: 380, y: 100, r: 22 }] });
+    for (let i = 0; i < copies; i++) s.obstacles.push(wall(8, [150, -20], [150, 85]), wall(8, [150, 115], [150, 220]));
+    for (let i = 0; i < 12; i++) add(s, 'pieton', 30 + (i % 4) * 14, 70 + Math.floor(i / 4) * 25);
+    prepare(s);
+    run(s, 40, (w) => w.totalEvacuated === 12);
+    return s.totalEvacuated === 12 ? s.t : Infinity;
+  };
+  assert.equal(travel(3), travel(1));
 });
 
 test('un prédateur rapide fait fuir de plus loin, un prédateur qui s’éloigne ne fait pas fuir', () => {

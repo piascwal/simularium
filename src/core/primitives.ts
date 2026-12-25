@@ -49,6 +49,12 @@ export const PRIMITIVES: Record<string, Primitive> = {
     found: 'Un insecte qui cherche ne change pas de cap au hasard complet : chaque pas ressemble au précédent, et la direction se perd peu à peu.',
     code: 'Le cap dérive de façon continue et aléatoire. La vitesse de cette dérive est réglée à l’œil.',
   },
+  sansIssue: {
+    label: 'Aucune issue accessible',
+    status: 'adapted',
+    ref: null, url: null, found: null,
+    code: 'Quand aucun passage assez large ne mène à une sortie, le piéton marche au hasard à petite vitesse, ou s’éloigne de l’alarme de moins en moins vite. Règle inventée pour la simulation.',
+  },
   suivreGradient: {
     label: 'Suivi de piste',
     status: 'established',
@@ -305,7 +311,7 @@ export interface ActiveContext {
 // Règles réellement à l'œuvre dans la configuration courante.
 export function activePrimitives(c: ActiveContext): string[] {
   const boundary = c.boundaryMode === 'wrap' ? 'topologieTorique' : c.scenario === 'foule' ? 'murBord' : c.boundaryMode === 'perceive' ? 'perceptionBord' : 'rebondBord';
-  if (c.scenario === 'foule') return ['forceSociale', 'goulot', 'evitementAffluence', 'grilleDistanceSortie', ...(c.loomingMode ? ['alarmeFoule'] : []), boundary];
+  if (c.scenario === 'foule') return ['forceSociale', 'goulot', 'evitementAffluence', 'grilleDistanceSortie', 'sansIssue', ...(c.loomingMode ? ['alarmeFoule'] : []), boundary];
   const common = ['errance', 'contournementMur', 'evitementObstacle', 'separationCorps', 'antiBlocage', boundary];
   if (c.scenario === 'ants') {
     return ['suivreGradient', 'deposerTrace', 'memoireRoute', 'grilleDistanceNid', 'marquageExploration', 'explorationScout', 'odeurNourriture',
