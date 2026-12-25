@@ -26,6 +26,9 @@ export function computeScenarioVisibility(scenario: ScenarioId, antNoCapacityLim
     rowAntCapacity: scenario !== 'ants' || antNoCapacityLimit,
     rowPheromoneRange: scenario !== 'ants',
     rowPheromonePersistence: scenario !== 'ants',
+    rowPerception: scenario === 'foule',
+    rowForce: scenario === 'ants' || scenario === 'foule', // curseurs sans effet ici
+    rowAvoidance: scenario === 'foule',
     legendHeider: scenario !== 'heider',
     legendHeiderTypes: scenario !== 'heider',
     legendAnts: scenario !== 'ants',

@@ -26,8 +26,18 @@ function resolveSeed(): number {
   return (Date.now() ^ Math.floor(Math.random() * 0xffffffff)) >>> 0;
 }
 
-const next = mulberry32(resolveSeed());
+let next = mulberry32(resolveSeed());
+
+// Rejoue une suite connue : les tests comparent des moyennes sur des tirages reproductibles.
+export function seedRng(seed: number): void {
+  next = mulberry32(seed);
+}
 
 export function rand(): number {
   return next();
+}
+
+// Tirage gaussien centré réduit (Box-Muller).
+export function randn(): number {
+  return Math.sqrt(-2 * Math.log(1 - rand())) * Math.cos(2 * Math.PI * rand());
 }

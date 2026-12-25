@@ -6,11 +6,11 @@ import { MENU_BAR_H, CELL, PCELL, DIST_CELL, AGENT_CELL, OBSTACLE_DRAW_SPACING, 
 import { closestPointOnSegment, closestPointOnWall, mergeTouchingObstacles } from './core/grid/geometry';
 import { gcols, grows, grid, gage, initGrid, gidx, stepConway, disturbGridAt } from './core/grid/conway';
 import { pcols, prows, pidx, pherReturn, pherSearch, initPheromoneGrid, depositPheromone, samplePheromone, evaporatePheromone } from './core/grid/pheromone';
-import { sampleNestDistance, maybeRecomputeNestField } from './core/grid/nestDistance';
+import { maybeRecomputeNestField } from './core/grid/nestDistance';
 import { maybeRecomputeExitField } from './core/grid/exitDistance';
 import { buildAgentGrid, forEachNearby, nearestBy } from './core/grid/agentSpatialHash';
 import { SCENARIO_TYPES, SCENARIO_SLIDER_DEFAULTS } from './core/scenarios';
-import { PRIMITIVES, statusMeta } from './core/primitives';
+import { PRIMITIVES, STATUS_ORDER, activePrimitives, statusMeta } from './core/primitives';
 import { createAgent, ageCorpses as ageCorpsesCore, getMidden as getMiddenCore } from './core/agent';
 import { updateAgents as updateAgentsCore } from './core/simulate';
 import { render as renderCore } from './render/draw';
@@ -67,14 +67,14 @@ function byId<T extends HTMLElement = HTMLElement>(id: string): T {
   // closestPointOnSegment / closestPointOnWall : voir core/grid/geometry.ts
 
   // ---------- Champ de distances au nid (colonie de fourmis) ----------
-  // computeNestDistanceField / sampleNestDistance / maybeRecomputeNestField :
+  // maybeRecomputeNestField :
   // voir core/grid/nestDistance.ts
   // ---------- Champ de distances à la sortie la plus proche (foule humaine) ----------
-  // computeExitDistanceField / sampleExitDistance / maybeRecomputeExitField :
-  // voir core/grid/exitDistance.ts — même principe, sources multiples (une par sortie).
+  // maybeRecomputeExitField :
+  // voir core/grid/exitDistance.ts — même principe, un champ par sortie.
   function recomputeNestFieldForCurrentState(){
     maybeRecomputeNestField(scenario==='ants', agents.find(a=>a.type==='reine'), worldW, worldH, obstacles);
-    maybeRecomputeExitField(scenario==='foule', exits, worldW, worldH, obstacles);
+    maybeRecomputeExitField(scenario==='foule', exits, worldW, worldH, obstacles, loomingMode ? alarms : [], +byId<HTMLInputElement>('panicRadius').value * 0.7);
   }
 
   // ---------- Phéromones (colonie de fourmis) ----------
@@ -129,43 +129,26 @@ function byId<T extends HTMLElement = HTMLElement>(id: string): T {
   // updateAgents, déplacée en bloc avec elles)
   // Catalogue de primitives comportementales (PRIMITIVES) et statusMeta : voir core/primitives.ts
 
-  function getActivePrimitiveIds(){
-    const boundaryId = boundaryMode==='wrap' ? 'topologieTorique' : boundaryMode==='perceive' ? 'perceptionBord' : 'rebondBord';
-    if(scenario==='ants'){
-      return ['suivreGradient','explorationScout','deposerTrace','marquageExploration','grilleDistanceNid','integrationTrajet','roleStatique','soinCouvain','necrophorese','poursuivre','fuir','errance','evitementObstacle','separationCorps','antiBlocage', boundaryId];
-    }
-    if(scenario==='poisson'){
-      const ids = ['poursuivre','fuir','cohesionBanc','errance','evitementObstacle','separationCorps','antiBlocage','sursautAttaque', boundaryId];
-      if(loomingMode) ids.push('looming');
-      if(predationMode){ ids.push('predationContact'); ids.push('confusionPredateur'); ids.push('predationBordure'); }
-      if(popDynamicsMode){ ids.push('mortParFamine'); ids.push('naissanceProie'); ids.push('motivationSatiete'); }
-      return ids;
-    }
-    if(scenario==='foule'){
-      const ids = ['rechercheSortie','grilleDistanceSortie','harde','congestionRalentissement','evitementObstacle','separationCorps','antiBlocage', boundaryId];
-      if(loomingMode){ ids.push('looming'); ids.push('fuir'); }
-      return ids;
-    }
-    const ids = ['poursuivre','fuir','interposition','errance','evitementObstacle','separationCorps','antiBlocage','sursautAttaque','bousculadeContact', boundaryId];
-    if(loomingMode) ids.push('looming');
-    if(doors.length>0) ids.push('porteRefuge');
-    return ids;
-  }
-
-
+  // Les règles actives, rangées par statut : la première question à laquelle ce panneau répond est
+  // « est-ce vrai ? », la seconde « d'où cela vient-il ? ».
   function renderPrimitiveBadges(){
-    const el = byId('primitiveBadges');
-    if(!el) return;
-    const ids = getActivePrimitiveIds();
-    el.innerHTML = ids.map(id=>{
-      const p = PRIMITIVES[id];
-      const sm = statusMeta(p.status);
-      const refLine = p.ref ? `<div class="prim-ref">${p.ref}</div>` : `<div class="prim-ref prim-ref-none">Aucune référence \u2014 artefact d\u2019ingénierie assumé</div>`;
-      return `<div class="prim-badge prim-${p.status}">
-        <div class="prim-head"><span class="prim-dot"></span><span class="prim-label">${p.label}</span><span class="prim-status">${sm.word}</span></div>
-        <div class="prim-desc">${p.desc}</div>
-        ${refLine}
-      </div>`;
+    const ids = activePrimitives({ scenario, boundaryMode, loomingMode, predationMode, popDynamicsMode, hasDoors: doors.length>0 });
+    byId('primitiveBadges').innerHTML = STATUS_ORDER.map(status=>{
+      const group = ids.filter(id=>PRIMITIVES[id].status===status);
+      if(!group.length) return '';
+      const meta = statusMeta(status);
+      return `<section class="prim-group prim-${status}">
+        <h3><span class="prim-dot"></span>${meta.group}<b>${group.length}</b></h3>
+        <p>${meta.explain}</p>
+        ${group.map(id=>{
+          const p = PRIMITIVES[id];
+          const source = p.ref ? (p.url ? `<a href="${p.url}" target="_blank" rel="noopener">${p.ref}</a>` : p.ref) : '';
+          return `<details id="prim-${id}"><summary>${p.label}</summary>
+            ${p.found ? `<p><b>${status==='established' ? 'Ce qui a été découvert.' : 'Dans la réalité.'}</b> ${p.found}</p>` : ''}
+            <p><b>Dans Simularium.</b> ${p.code}</p>
+            ${source ? `<p class="prim-ref">${source}</p>` : ''}</details>`;
+        }).join('')}
+      </section>`;
     }).join('');
   }
 
@@ -186,7 +169,7 @@ function byId<T extends HTMLElement = HTMLElement>(id: string): T {
       edgeCaptures, interiorCaptures,
       cohesionWeight, alignmentWeight, separationWeight,
       pheromoneRange, pheromonePersistence, antCarryingCapacity, antNoCapacityLimit,
-      congestionStrength, exitRemovesAgents, totalEvacuated,
+      crowdFriction, exitRemovesAgents, totalEvacuated,
       selectedAgentId, selectedTrail,
     };
     updateAgentsCore(state, dt, perception, forceMag, speed, panicRadius);
@@ -235,7 +218,7 @@ function byId<T extends HTMLElement = HTMLElement>(id: string): T {
   let predationMode = false;
   let popDynamicsMode = false;
   let starvationTime = 20;   // secondes sans repas avant la mort du chasseur
-  let birthRate = 0.15;      // probabilité de naissance par seconde écoulée (voir birthAccumulator)
+  let birthRate = 0.15;      // naissances par seconde au plus fort de la croissance logistique
   let birthAccumulator = 0;
   let cohesionWeight = 0.5;
   let alignmentWeight = 0.7;
@@ -259,7 +242,7 @@ function byId<T extends HTMLElement = HTMLElement>(id: string): T {
   function applyScenarioSliderDefaults(){
     applyScenarioSliderDefaultsCore(scenario);
   }
-  let congestionStrength = 0.12;
+  let crowdFriction = 1; // 1 = valeur publiée (Helbing, Farkas & Vicsek 2000)
   let exitRemovesAgents = true; // true = sortie (évacuation), false = point de rassemblement
   let totalEvacuated = 0;
   let edgeCaptures = 0;
@@ -274,7 +257,7 @@ function byId<T extends HTMLElement = HTMLElement>(id: string): T {
   let selectedAgentId: string | null = null;
   let selectedTrail: Point[] = [];
 
-  byId<HTMLInputElement>('loomingMode').addEventListener('change', function(){ loomingMode = this.checked; renderPrimitiveBadges(); updateConditionalRows(); });
+  byId<HTMLInputElement>('loomingMode').addEventListener('change', function(){ loomingMode = this.checked; recomputeNestFieldForCurrentState(); renderPrimitiveBadges(); updateConditionalRows(); });
   byId<HTMLInputElement>('predationMode').addEventListener('change', function(){ predationMode = this.checked; renderPrimitiveBadges(); updateConditionalRows(); });
   byId<HTMLInputElement>('popDynamicsMode').addEventListener('change', function(){
     popDynamicsMode = this.checked;
@@ -313,9 +296,9 @@ function byId<T extends HTMLElement = HTMLElement>(id: string): T {
     confusionStrength = (+this.value)/100;
     byId('vConfusion').textContent = this.value + '%';
   });
-  byId<HTMLInputElement>('congestion').addEventListener('input', function(){
-    congestionStrength = (+this.value)/100;
-    byId('vCongestion').textContent = this.value + '%';
+  byId<HTMLInputElement>('friction').addEventListener('input', function(){
+    crowdFriction = (+this.value)/100;
+    byId('vFriction').textContent = this.value + '%';
   });
   renderPrimitiveBadges();
 
@@ -460,9 +443,14 @@ function byId<T extends HTMLElement = HTMLElement>(id: string): T {
       }
       addAgent('predateur', worldW*0.15, worldH*0.15);
     } else if(scenario==='foule'){
-      exits.push({x: worldW*0.92, y: worldH*0.5, r:22});
-      for(let i=0;i<18;i++){
-        addAgent('pieton', worldW*0.15+rand()*worldW*0.5, worldH*0.15+rand()*worldH*0.7);
+      // Une salle et une porte d’un mètre, comme dans l’étude : sans goulot, le modèle n'a rien à montrer.
+      const wallX = worldW*0.74, half = 8.5, th = 8;
+      exits.push({x: Math.min(worldW*0.92, worldW-26), y: worldH*0.5, r:22});
+      // Prolongés hors champ : agrandir le monde ne doit pas ouvrir de passage au bout des murs.
+      obstacles.push({ thickness: th, points: [{x:wallX, y:-worldH}, {x:wallX, y:worldH*0.5-half-th}] });
+      obstacles.push({ thickness: th, points: [{x:wallX, y:worldH*0.5+half+th}, {x:wallX, y:worldH*2}] });
+      for(let i=0;i<60;i++){
+        addAgent('pieton', worldW*0.08+rand()*(wallX-worldW*0.08-30), worldH*0.12+rand()*worldH*0.76);
       }
     } else {
       addAgent('reine', worldW*0.5, worldH*0.5);
@@ -639,15 +627,32 @@ function byId<T extends HTMLElement = HTMLElement>(id: string): T {
   let narrationSince = 0;
   function updateNarration(){
     if(homeOpen) return;
-    const next = narrate({ scenario, agents, panicRadius: +byId<HTMLInputElement>('panicRadius').value, corpses: corpses.length })
-      ?? { seen: '', rule: '' };
-    const seenEl = byId('narrSeen'), ruleEl = byId('narrRule');
+    const next = narrate({ scenario, agents, t, corpses: corpses.length }) ?? { seen: '', rule: '', basis: '' };
+    const seenEl = byId('narrSeen'), ruleEl = byId('narrRule'), basisEl = byId('narrBasis');
     const now = performance.now();
     if(next.seen===seenEl.textContent && now-narrationSince < 600) return;
     if(next.seen!==seenEl.textContent && now-narrationSince < NARRATION_HOLD_MS) return;
     narrationSince = now;
     seenEl.textContent = next.seen; ruleEl.textContent = next.rule;
+    const basis = PRIMITIVES[next.basis];
+    basisEl.classList.toggle('hidden', !basis);
+    if(basis && basisEl.dataset.basis!==next.basis){
+      basisEl.dataset.basis = next.basis;
+      basisEl.className = `prim-${basis.status}`;
+      basisEl.lastElementChild!.textContent = statusMeta(basis.status).word;
+      basisEl.setAttribute('aria-label', `${statusMeta(basis.status).word} : ${basis.label}. Voir la source.`);
+    }
   }
+  // L'étiquette du sous-titre mène à la fiche de la règle : ce qui a été découvert, ce que fait le code.
+  byId('narrBasis').addEventListener('click', function(){
+    const id = this.dataset.basis!;
+    renderPrimitiveBadges();
+    setPanelOpen(true);
+    selectTab(tabs[0]);
+    byId('scienceCollapse').classList.remove('collapsed');
+    const el = document.getElementById(`prim-${id}`) as HTMLDetailsElement | null;
+    if(el){ el.open = true; el.scrollIntoView({ block: 'center' }); }
+  });
   function updatePopCounter(){
     const content = buildPopCounterContentCore({
       agents, TYPES, popDynamicsMode, scenario, totalBirths,
@@ -866,15 +871,14 @@ function byId<T extends HTMLElement = HTMLElement>(id: string): T {
   byId('burgerBtn').addEventListener('click', ()=> setPanelOpen(!panelEl.classList.contains('open')));
   byId('closePanel').addEventListener('click', ()=> setPanelOpen(false));
   const tabs = [...document.querySelectorAll<HTMLElement>('#dragHandle [data-tab]')];
-  for(const tab of tabs){
-    tab.addEventListener('click', ()=>{
-      for(const other of tabs){
-        other.setAttribute('aria-selected', String(other===tab));
-        byId(other.dataset.tab!).classList.toggle('hidden', other!==tab);
-      }
-      panelEl.scrollTop = 0;
-    });
+  function selectTab(tab: HTMLElement){
+    for(const other of tabs){
+      other.setAttribute('aria-selected', String(other===tab));
+      byId(other.dataset.tab!).classList.toggle('hidden', other!==tab);
+    }
+    panelEl.scrollTop = 0;
   }
+  for(const tab of tabs) tab.addEventListener('click', ()=> selectTab(tab));
 
   // Geste mobile : une fois remonté tout en haut du menu, un glissement supplémentaire vers le
   // bas (l'overscroll classique en haut d'une liste) referme le menu entier, sans avoir à viser
@@ -950,7 +954,7 @@ function byId<T extends HTMLElement = HTMLElement>(id: string): T {
   byId<HTMLInputElement>('resetSlidersBtn').addEventListener('click', function(){
     const defaults: Record<string, number> = {
       starvation:20, birthRateSlider:15, capacitySlider:24,
-      cohesion:5, alignment:7, separation:11, confusion:15,
+      cohesion:5, alignment:7, separation:11, confusion:15, friction:100,
       antCapacitySlider:26, pheromoneRangeSlider:26, pheromonePersistenceSlider:100,
       ...SCENARIO_SLIDER_DEFAULTS[scenario]
     };
@@ -978,12 +982,14 @@ function byId<T extends HTMLElement = HTMLElement>(id: string): T {
     byId('vAlignment').textContent = alignmentWeight.toFixed(1);
     byId('vSeparation').textContent = separationWeight.toFixed(1);
     byId('vConfusion').textContent = byId<HTMLInputElement>('confusion').value + '%';
-    byId('vCongestion').textContent = byId<HTMLInputElement>('congestion').value + '%';
+    byId('vFriction').textContent = byId<HTMLInputElement>('friction').value + '%';
     byId('vZone').textContent = byId<HTMLInputElement>('zone').value + '%';
   }
   ['perception','force','speed','panicRadius'].forEach(id=>{
     byId(id).addEventListener('input', syncLabels);
   });
+  // L'emprise de l'alarme change les chemins de la foule.
+  byId('panicRadius').addEventListener('change', recomputeNestFieldForCurrentState);
   byId<HTMLInputElement>('avoidance').addEventListener('input', function(){
     avoidanceSensitivity = (+this.value)/100; syncLabels();
   });
@@ -1002,7 +1008,7 @@ function byId<T extends HTMLElement = HTMLElement>(id: string): T {
     const showConfusion = scenario==='poisson' && predationMode;
     byId('rowConfusion').classList.toggle('hidden', !showConfusion);
     byId('confusionStats').classList.toggle('hidden', !showConfusion);
-    byId('rowCongestion').classList.toggle('hidden', scenario!=='foule');
+    byId('rowFriction').classList.toggle('hidden', scenario!=='foule');
   }
   
   // Garde anti-scroll-accidentel : le CSS touch-action:pan-y aide pour la direction du geste,
